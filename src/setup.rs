@@ -25,7 +25,7 @@ pub const CLAUDE_HOOK: &str = include_str!("../examples/claude-hook.sh");
 pub const CLAUDE_HOOK_NAME: &str = "imux-claude-hook.sh";
 
 /// Claude Code's directory (`~/.claude`, or the one `CLAUDE_CONFIG_DIR` names), where the hook script and `settings.json` go, and the
-/// home directory (to write paths as `~/...` in the settings).
+/// home directory (no longer used for the path in the settings, which is always the whole one).
 #[derive(Debug, Clone)]
 pub struct ClaudeHooks {
     pub dir: PathBuf,
@@ -227,14 +227,12 @@ pub fn put(path: &Path, text: &str) -> io::Result<Outcome> {
     Ok(if was.is_some() { Outcome::Updated } else { Outcome::Installed })
 }
 
-/// How the settings name the script: `~/.claude/imux-claude-hook.sh` when it is under the home
-/// directory, else the whole path; quoted for the shell when it needs it.
-fn script_reference(script: &Path, home: Option<&Path>) -> String {
-    let text = match home.and_then(|h| script.strip_prefix(h).ok()) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => script.display().to_string(),
-    };
-    if text.chars().all(|c| c.is_ascii_alphanumeric() || "/._~-".contains(c)) { text } else { format!("\"{}\"", text.replace('"', "\\\"")) }
+/// How the settings name the script: by its whole path, quoted for the shell when it needs it. Never
+/// as `~/...`: Claude Code does not run a hook command that starts that way properly (imux 0.2.0 to
+/// 0.3.1 wrote it so; see `merge_claude_settings`, which writes those entries again).
+fn script_reference(script: &Path, _home: Option<&Path>) -> String {
+    let text = script.display().to_string();
+    if text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) { text } else { format!("\"{}\"", text.replace('"', "\\\"")) }
 }
 
 fn json_string(text: &str) -> String {
@@ -345,8 +343,19 @@ fn claude_groups(reference: &str) -> Vec<(&'static str, String)> {
 /// everything else as the person wrote it.
 pub fn merge_claude_settings(text: &str, reference: &str) -> Result<crate::jsonedit::Merged, String> {
     let events = claude_groups(reference);
-    let is_ours = |t: &str| t.contains(CLAUDE_HOOK_NAME);
-    let is_old = |c: &str| !c.contains(CLAUDE_HOOK_NAME) && (c.contains("imux agent name") || c.contains("imux-agent-name.sh") || c.contains("--source claude-hook"));
+    // imux 0.2.0 to 0.3.1 named the script as `sh ~/.claude/imux-claude-hook.sh ...`, which Claude
+    // Code does not run properly: those entries are taken out and written again with the whole
+    // path. A command that names the script in some other way (a copy of the person's own, say)
+    // is left as it is and counts as the hook being there.
+    let is_tilde = |c: &str| c.starts_with("sh ~/") && c.contains(CLAUDE_HOOK_NAME);
+    let is_ours = |t: &str| {
+        t.match_indices(CLAUDE_HOOK_NAME).any(|(at, _)| {
+            let before = &t[..at];
+            let command = &t[before.rfind('"').map_or(0, |q| q + 1)..];
+            !command.starts_with("sh ~/")
+        })
+    };
+    let is_old = |c: &str| is_tilde(c) || (!c.contains(CLAUDE_HOOK_NAME) && (c.contains("imux agent name") || c.contains("imux-agent-name.sh") || c.contains("--source claude-hook")));
     crate::jsonedit::merge_hooks(text, &crate::jsonedit::Wanted { events: &events, is_ours: &is_ours, is_old: &is_old })
 }
 
@@ -716,8 +725,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&script).unwrap(), CLAUDE_HOOK);
         assert!(report.contains("claude hook: installed") && report.contains("settings.json (it calls the script)"), "{report}");
         let settings = std::fs::read_to_string(dir.join("home/.claude/settings.json")).unwrap();
-        assert!(settings.contains("\"command\": \"sh ~/.claude/imux-claude-hook.sh session\""), "{settings}");
-        assert!(settings.contains("sh ~/.claude/imux-claude-hook.sh resume"), "{settings}");
+        assert!(settings.contains(&format!("\"command\": \"sh {} session\"", script.display())), "{settings}");
+        assert!(settings.contains(&format!("sh {} resume", script.display())), "{settings}");
         assert!(settings.contains("\"SessionStart\"") && settings.contains("\"UserPromptSubmit\""), "{settings}");
         // the second run changes nothing and says so
         let again = run(&hooks_in(&dir)).unwrap();
@@ -735,7 +744,7 @@ mod tests {
         let report = run(&hooks_in(&dir)).unwrap();
         assert!(report.contains("added the hook to") && report.contains("SessionStart and UserPromptSubmit"), "{report}");
         let now = std::fs::read_to_string(claude.join("settings.json")).unwrap();
-        assert!(now.contains("\"permissions\": { \"allow\": [\"Bash(ls)\"] }") && now.contains("sh ~/.claude/imux-claude-hook.sh resume"), "{now}");
+        assert!(now.contains("\"permissions\": { \"allow\": [\"Bash(ls)\"] }") && now.contains(&format!("sh {}/imux-claude-hook.sh resume", claude.display())), "{now}");
         assert_eq!(std::fs::read_to_string(claude.join("settings.json.imux-backup")).unwrap(), mine, "the file as it was is kept");
         assert!(claude.join(CLAUDE_HOOK_NAME).exists());
         let again = run(&hooks_in(&dir)).unwrap();
@@ -752,7 +761,7 @@ mod tests {
         // a file that cannot be changed safely is left alone and the entries are printed
         std::fs::write(claude.join("settings.json"), "{ // mine\n}").unwrap();
         let report = run(&hooks_in(&dir)).unwrap();
-        assert!(report.contains("could not be changed safely") && report.contains("sh ~/.claude/imux-claude-hook.sh resume"), "{report}");
+        assert!(report.contains("could not be changed safely") && report.contains(&format!("sh {}/imux-claude-hook.sh resume", claude.display())), "{report}");
         assert_eq!(std::fs::read_to_string(claude.join("settings.json")).unwrap(), "{ // mine\n}");
         // an empty file just gets the settings
         std::fs::write(claude.join("settings.json"), "  \n").unwrap();
@@ -801,7 +810,7 @@ mod tests {
         let text = claude_settings(script, Some(Path::new("/home/me")));
         assert!(text.contains("\"command\": \"sh \\\"/opt/my claude/imux-claude-hook.sh\\\" session\""), "{text}");
         let under = claude_settings(Path::new("/home/me/.claude/imux-claude-hook.sh"), Some(Path::new("/home/me")));
-        assert!(under.contains("sh ~/.claude/imux-claude-hook.sh session"), "{under}");
+        assert!(under.contains("sh /home/me/.claude/imux-claude-hook.sh session"), "{under}");
     }
 
     type EnvFn = Box<dyn Fn(&str) -> Option<String>>;
@@ -944,12 +953,12 @@ mod tests {
         assert!(outside.join(CLAUDE_HOOK_NAME).exists());
         let settings = std::fs::read_to_string(outside.join("settings.json")).unwrap();
         assert!(settings.contains(&format!("sh \\\"{}/imux-claude-hook.sh\\\" session", outside.display())), "{settings}");
-        // under the home directory: written with ~, like the default
+        // under the home directory: the whole path too, never ~
         let under = dir.join("home/cfg/claude");
         let plan = Plan { claude: Some(ClaudeHooks { dir: under.clone(), home: Some(dir.join("home")) }), ..Plan::default() };
         run(&plan).unwrap();
         let settings = std::fs::read_to_string(under.join("settings.json")).unwrap();
-        assert!(settings.contains("sh ~/cfg/claude/imux-claude-hook.sh session") && settings.contains("sh ~/cfg/claude/imux-claude-hook.sh resume"), "{settings}");
+        assert!(settings.contains(&format!("sh {}/imux-claude-hook.sh session", under.display())) && settings.contains(&format!("sh {}/imux-claude-hook.sh resume", under.display())), "{settings}");
         assert!(!dir.join("home/.claude").exists(), "~/.claude is not touched");
         let _ = std::fs::remove_dir_all(&dir);
     }

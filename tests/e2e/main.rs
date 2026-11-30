@@ -87,6 +87,8 @@ mod q_spawnrestore;
 mod q_setupclaude;
 mod q_claudeconfigdir;
 mod q_claudehook;
+mod q_claudetitle;
+mod q_hookpath;
 mod q_restoreempty;
 mod q_panewait;
 mod q_panerun;

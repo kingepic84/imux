@@ -47,17 +47,19 @@ fn set_nonblocking(fd: &impl AsRawFd) {
 
 impl PanePipe {
     fn start(command: &str, pane: PaneId, output: bool, input: bool) -> std::io::Result<PanePipe> {
-        let mut child = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(command)
-            .env("IMUX_ENV", "1")
-            .env("IMUX_PANE_ID", pane.to_string())
-            .env("IMUX_SOCKET_PATH", crate::paths::socket_path())
-            .process_group(0)
-            .stdin(if output { Stdio::piped() } else { Stdio::null() })
-            .stdout(if input { Stdio::piped() } else { Stdio::null() })
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(command).env("IMUX_ENV", "1").env("IMUX_PANE_ID", pane.to_string()).env("IMUX_SOCKET_PATH", crate::paths::socket_path()).process_group(0);
+        // SAFETY: runs in the child between fork and exec, and calls only `signal`, which is
+        // async-signal-safe. A server that was started with SIGHUP ignored (under `nohup`, or from a
+        // shell that ignores it) would hand "ignore" on to the command, which then would not stop
+        // when its pipe is closed, and would have to be killed at the end of `GRACE`.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let mut child = cmd.stdin(if output { Stdio::piped() } else { Stdio::null() }).stdout(if input { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::null()).spawn()?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         if let Some(s) = &stdin {
@@ -331,6 +333,32 @@ mod tests {
         }
         assert_eq!(got, b"typed");
         let _ = p.child.wait();
+    }
+
+    #[test]
+    fn a_command_does_not_inherit_a_sighup_that_the_server_ignores() {
+        // A server started with SIGHUP ignored (under `nohup`, say) must not hand that on: the
+        // command has to die when it is hung up, not outlive its pipe until the end of `GRACE`.
+        // SAFETY: only changes this process's SIGHUP disposition for the moment the command is
+        // started, and puts the old one back; `signal` is async-signal-safe.
+        let before = unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+        let mut p = pipe("sleep 30", true, false);
+        // SAFETY: restores what was there before.
+        unsafe { libc::signal(libc::SIGHUP, before) };
+        p.signal_group(Signal::SIGHUP);
+        let mut ended = false;
+        for _ in 0..100 {
+            if p.exited() {
+                ended = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !ended {
+            p.signal_group(Signal::SIGKILL);
+            let _ = p.child.wait();
+        }
+        assert!(ended, "the command died of the SIGHUP it was sent");
     }
 
     #[test]

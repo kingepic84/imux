@@ -6,7 +6,9 @@
 #   sh ~/.claude/imux-claude-hook.sh resume    on SessionStart
 #
 # session: tells imux the name of the Claude Code session in this pane (the one set with /rename):
-#          `imux agent session`. The agent panel shows it when the agent has no name of its own, and
+#          `imux agent session`. Claude Code sends the name in the hook's input (session_title); one
+#          that does not (an older version) has it read from its transcript. The agent panel shows
+#          it when the agent has no name of its own, and
 #          an agent can read it, with the name before it, from `imux agent get`. It never changes
 #          the name an agent was given with `imux agent name` or `imux agent start`. Saying the
 #          same name on every prompt changes nothing. A session that was never renamed says nothing.
@@ -19,9 +21,12 @@
 j=$(cat)
 case "${1:-}" in
 session)
-  p=$(printf %s "$j" | sed -n 's/.*"transcript_path" *: *"\([^"]*\)".*/\1/p')
-  [ -f "$p" ] || exit 0
-  t=$(grep -a '"type":"custom-title"' "$p" | tail -n 1 | sed -n 's/.*"customTitle":"\([^"]*\)".*/\1/p')
+  t=$(printf %s "$j" | sed -n 's/.*"session_title" *: *"\([^"]*\)".*/\1/p')
+  if [ -z "$t" ]; then
+    p=$(printf %s "$j" | sed -n 's/.*"transcript_path" *: *"\([^"]*\)".*/\1/p')
+    [ -f "$p" ] || exit 0
+    t=$(grep -a '"type":"custom-title"' "$p" | tail -n 1 | sed -n 's/.*"customTitle":"\([^"]*\)".*/\1/p')
+  fi
   [ -n "$t" ] && imux agent session "${IMUX_PANE_ID#%}" "$t" >/dev/null 2>&1
   ;;
 resume)

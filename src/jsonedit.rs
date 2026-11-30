@@ -536,7 +536,7 @@ mod tests {
     use super::*;
     use crate::setup::merge_claude_settings;
 
-    const REF: &str = "~/.claude/imux-claude-hook.sh";
+    const REF: &str = "/home/me/.claude/imux-claude-hook.sh";
 
     fn merged(text: &str) -> Merged {
         merge_claude_settings(text, REF).unwrap_or_else(|e| panic!("{e}\n{text}"))
@@ -607,6 +607,33 @@ mod tests {
             assert_eq!(twice.text, once.text, "{text}");
             assert!(twice.added.is_empty() && twice.removed == 0);
         }
+    }
+
+    /// What imux 0.2.0 to 0.3.1 wrote: the script named as `sh ~/...`, which Claude Code does not
+    /// run properly, next to a hook of the person's own that also starts with `~/`.
+    const TILDE_FILE: &str = "{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"SessionStart\": [\n      { \"hooks\": [\n        { \"type\": \"command\", \"command\": \"sh ~/bin/mine.sh start\" },\n        { \"type\": \"command\", \"command\": \"sh ~/.claude/imux-claude-hook.sh session\" },\n        { \"type\": \"command\", \"command\": \"sh ~/.claude/imux-claude-hook.sh resume\" }\n      ] }\n    ],\n    \"UserPromptSubmit\": [\n      { \"hooks\": [{ \"type\": \"command\", \"command\": \"sh ~/.claude/imux-claude-hook.sh session\" }] }\n    ]\n  }\n}\n";
+
+    #[test]
+    fn entries_that_name_the_script_with_a_tilde_are_written_again_with_the_whole_path() {
+        let m = merged(TILDE_FILE);
+        assert!(!m.text.contains("sh ~/.claude/imux-claude-hook.sh"), "{}", m.text);
+        assert!(m.text.contains("sh /home/me/.claude/imux-claude-hook.sh session") && m.text.contains("sh /home/me/.claude/imux-claude-hook.sh resume"), "{}", m.text);
+        assert!(m.text.contains("\"command\": \"sh ~/bin/mine.sh start\""), "a hook of the person's own is kept, tilde and all: {}", m.text);
+        assert!(m.text.contains("\"model\": \"x\""), "{}", m.text);
+        assert_eq!(m.removed, 3, "the three entries with a tilde were taken out");
+        assert_eq!(m.added, ["SessionStart", "UserPromptSubmit"]);
+        assert_has_hook(&m.text);
+        assert_eq!(merged(&m.text).text, m.text, "a second run changes nothing");
+    }
+
+    #[test]
+    fn an_entry_that_names_the_script_some_other_way_is_left_alone() {
+        // the person's own copy, by another interpreter or path: it counts as the hook being there
+        let mine = "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"bash /srv/tools/imux-claude-hook.sh session\"},{\"type\":\"command\",\"command\":\"bash $HOME/x/imux-claude-hook.sh resume\"}]}],\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"/opt/my claude/imux-claude-hook.sh\\\" session\"}]}]}}";
+        let m = merged(mine);
+        assert_eq!(m.text, mine);
+        assert_eq!(m.removed, 0);
+        assert!(m.added.is_empty());
     }
 
     #[test]

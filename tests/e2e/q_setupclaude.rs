@@ -23,7 +23,7 @@ fn q_setupclaude() {
     t.matches("it says the script is installed", "claude hook: installed .*imux-claude-hook.sh", &r.all());
     t.ok("the script is there and is the shipped one", std::fs::read_to_string(&script).map(|s| s.starts_with("#!/bin/sh") && s.contains("claude --resume")).unwrap_or(false));
     let text = std::fs::read_to_string(&settings).unwrap_or_default();
-    t.ok("settings.json calls it for the name and the way back", text.contains("sh ~/.claude/imux-claude-hook.sh session") && text.contains("sh ~/.claude/imux-claude-hook.sh resume"));
+    t.ok("settings.json calls it for the name and the way back", text.contains(&format!("sh {} session", p(&script))) && text.contains(&format!("sh {} resume", p(&script))));
     t.ok("the skill is installed beside it", home.join(".claude/skills/imux/SKILL.md").exists());
     let r = e.run(&["setup", "--no-man", "--no-shell"]);
     t.matches("a second run changes nothing", "claude hook: already installed", &r.all());
@@ -35,7 +35,7 @@ fn q_setupclaude() {
     std::fs::write(&settings, mine).unwrap();
     let r = e.run(&["setup", "--no-man", "--no-shell"]);
     let now = std::fs::read_to_string(&settings).unwrap();
-    t.ok("the hook is added to it", now.contains("sh ~/.claude/imux-claude-hook.sh session") && now.contains("sh ~/.claude/imux-claude-hook.sh resume"));
+    t.ok("the hook is added to it", now.contains(&format!("sh {} session", p(&script))) && now.contains(&format!("sh {} resume", p(&script))));
     t.ok("and what was in it stays", now.contains("\"permissions\":{\"allow\":[\"Bash(ls)\"]}"));
     t.matches("it says so", "added the hook to .*settings.json \\(SessionStart and UserPromptSubmit\\)", &r.all());
     t.ok("the file as it was is kept", std::fs::read_to_string(home.join(".claude/settings.json.imux-backup")).unwrap() == mine);
