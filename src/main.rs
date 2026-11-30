@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
@@ -11,7 +11,7 @@ const USAGE: &str = "usage: imux [new [-s name] | attach [-t name] [-d] [-r] | l
     \x20            worktree list [repo] | worktree [--detach|--branch] [--start text] [--setup text|--no-setup] [--slug text] [repo] name [base] |\n\
     \x20            worktree-remove [--force] [repo] [name] | list-keys |\n\
     \x20            agent list | agent get pane | agent wait pane [--until states] [--timeout s] |\n\
-    \x20            agent prompt pane [--wait] [--timeout s] text... | events [--types a,b] | api version |\n\
+    \x20            agent prompt pane [--wait [--timeout s]] text... | events [--types a,b] | api version |\n\
     \x20            plugin link dir | unlink name | list | enable name | disable name | logs name |\n\
     \x20            pane report-agent [pane] --source s --agent a --state st [--seq n] [--message m] [-- resume cmd] |\n\
     \x20            pane release-agent [pane] --source s | doctor | completions zsh|bash|fish|pwsh|nu |\n\
@@ -434,6 +434,19 @@ fn run(args: &[String]) -> Result<i32, Failure> {
     }
 }
 
+/// Say why a command failed: the plain line on the standard output, and a log line for what reads
+/// the log (`IMUX_LOG_FILE`, else the standard error). At a terminal that shows both streams, the
+/// log line would only say the same again in JSON, so it goes to a log file or nowhere.
+fn report_error(message: &str) {
+    let line = format!("imux: {message}");
+    if std::io::stdout().is_terminal() && std::io::stderr().is_terminal() {
+        log::error_to_file(&line);
+    } else {
+        log::error(&line);
+    }
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
 fn main() -> ExitCode {
     log::init_from_env();
     let mut all = std::env::args();
@@ -465,8 +478,7 @@ fn main() -> ExitCode {
         Err(Failure::Io(e)) => {
             let text = e.to_string();
             let message = errcode::split(&text).1;
-            log::error(&format!("imux: {message}"));
-            let _ = writeln!(std::io::stdout(), "imux: {message}");
+            report_error(message);
             ExitCode::FAILURE
         }
         Err(Failure::Json(text)) => {
@@ -474,8 +486,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Failure::Usage(text)) => {
-            log::error(&format!("imux: {text}"));
-            let _ = writeln!(std::io::stdout(), "imux: {text}");
+            report_error(&text);
             ExitCode::from(2)
         }
         Err(Failure::NoSuchCommand) => {

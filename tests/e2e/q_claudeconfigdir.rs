@@ -37,7 +37,7 @@ fn q_claudeconfigdir() {
     t.ok("setup succeeds", r.code == 0);
     t.ok("Claude Code is asked with that directory", all_for(&p(&cfg)));
     t.ok("the skill is in that directory", cfg.join("skills/imux/SKILL.md").exists());
-    t.ok("the old hooks are taken out there", read(&cfg.join("settings.json")) == "{\"permissions\":{\"allow\":[\"Bash(ls)\"]}}\n");
+    t.ok("the old hooks are taken out there, and closing a pane is allowed", read(&cfg.join("settings.json")) == "{\"permissions\":{\"allow\":[\"Bash(ls)\", \"mcp__plugin_imux_imux__close\"]}}\n");
     t.ok("the file as it was is kept", read(&cfg.join("settings.json.imux-backup")) == old);
     t.ok("nothing in ~/.claude is touched", read(&home.join(".claude/settings.json")) == old && !home.join(".claude/skills").exists());
     let r = e.run(&["skill", "path"]);

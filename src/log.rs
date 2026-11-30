@@ -114,6 +114,15 @@ pub fn error(msg: &str) {
     write(Level::Error, msg);
 }
 
+/// An error that the caller prints for the person itself: a line in the log file when there is one
+/// (`IMUX_LOG_FILE`), and nothing on the standard error, where it would say the same again.
+pub fn error_to_file(msg: &str) {
+    let mut logger = LOGGER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(file) = logger.file.as_mut() {
+        let _ = file.write_all(format_line(Level::Error, msg).as_bytes());
+    }
+}
+
 fn write(level: Level, msg: &str) {
     let mut logger = LOGGER.lock().unwrap_or_else(|e| e.into_inner());
     if level < logger.min {

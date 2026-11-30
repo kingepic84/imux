@@ -39,7 +39,7 @@ fn q_hookpath() {
         let now = std::fs::read_to_string(&settings).unwrap_or_default();
         t.ok("setup succeeds", r.code == 0);
         t.matches("it says it took the old entries out", "took 3 hooks of imux's own out of", &r.all());
-        t.ok("only what else was in the file is left", now == "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] }\n}\n");
+        t.ok("only what else was in the file is left, and the rule for closing panes", now == "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\", \"mcp__plugin_imux_imux__close\"] }\n}\n");
         t.ok("the file as it was is kept", std::fs::read_to_string(home.join(".claude/settings.json.imux-backup")).unwrap_or_default() == old);
         let r = e.run(&["setup", "--no-man", "--no-shell"]);
         t.ok("a second run changes nothing", !r.all().contains("claude hooks:") && std::fs::read_to_string(&settings).unwrap_or_default() == now);

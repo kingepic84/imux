@@ -5,9 +5,9 @@
 //! The plugin (`imux@imux`) holds the tool server's entry (`imux mcp`) and the hook, a script
 //! (`examples/claude-hook.sh`) with the entries that call it. imux writes its files to a directory
 //! of its own and has Claude Code register them with its own commands (`claude plugin ...`); it
-//! never writes Claude Code's plugin records. The only change it makes to Claude Code's
-//! `settings.json` is to take out the hooks that an earlier imux put there, once the plugin that
-//! replaces them is registered.
+//! never writes Claude Code's plugin records. It makes two changes to Claude Code's
+//! `settings.json`, once the plugin is registered: the hooks that an earlier imux put there go (the
+//! plugin replaces them), and one permission rule comes, for the tool that closes panes.
 //! This is the only place imux writes outside its own state directory, and only when the user runs
 //! the command. A file that is a symlink is left alone (a dotfiles manager owns it), one that
 //! differs from this imux's copy is brought up to date, and one that is the same is not touched.
@@ -298,6 +298,15 @@ pub const HOOKS_CONFIG: &str = r#"{
 /// The events imux has put hooks on.
 pub const HOOK_EVENTS: [&str; 2] = ["SessionStart", "UserPromptSubmit"];
 
+/// The one tool `setup` allows without a question: closing a pane, which Claude Code's auto mode
+/// otherwise refuses. imux itself still limits it to the panes the caller opened
+/// (`command-from-panes`).
+pub const CLOSE_RULE: &str = "mcp__plugin_imux_imux__close";
+
+/// The permission rules that speak for `CLOSE_RULE`: itself, and the ones for all of the plugin's
+/// tools.
+const CLOSE_COVERING: [&str; 3] = [CLOSE_RULE, "mcp__plugin_imux_imux__*", "mcp__plugin_imux_imux"];
+
 const ABOUT: &str = "Tools and hooks for agents in the panes of the imux terminal multiplexer";
 
 /// The files of the plugin, as paths under its source directory and their text. Without `hooks`
@@ -391,8 +400,8 @@ fn run_claude(plugin: &ClaudePlugin, args: &[&str]) -> Result<(), Refused> {
 }
 
 /// Write the plugin's files and have Claude Code register it, which also turns it on again when it
-/// was off; then take the hooks of an earlier imux out of its settings, which the plugin replaces.
-/// When Claude Code is not there or refuses, the commands to run are printed and the old hooks stay.
+/// was off; then bring its settings up to date (see `update_settings`). When Claude Code is not
+/// there or refuses, the commands to run are printed and the settings stay as they are.
 fn install_claude(plugin: &ClaudePlugin) -> io::Result<String> {
     let mut outcomes = Vec::new();
     for (name, text) in plugin_files(plugin.hooks) {
@@ -427,54 +436,102 @@ fn install_claude(plugin: &ClaudePlugin) -> io::Result<String> {
         return Ok(report);
     }
     report.push_str(&format!("claude plugin: {PLUGIN_ID} is installed and on; Claude Code sessions started from now on have it (/reload-plugins in a running one)\n"));
-    if plugin.hooks {
-        report.push_str(&remove_old_hooks(&plugin.claude_dir, before.as_deref())?);
-    }
+    report.push_str(&update_settings(plugin, before.as_deref())?);
     Ok(report)
 }
 
-/// Take the hooks of an earlier imux out of `settings.json` (every other byte stays) and remove
-/// its script from Claude Code's directory when nothing there calls it any more. `before` is the
-/// file as it was when setup began.
-fn remove_old_hooks(claude: &Path, before: Option<&str>) -> io::Result<String> {
-    let mut report = String::new();
+/// What `settings.json` needs once the plugin is registered, with every other byte kept: the hooks
+/// of an earlier imux go (the plugin replaces them; not with `--no-claude-hooks`), and the rule
+/// that allows `CLOSE_RULE` comes, unless the person has a rule that denies it or asks about it.
+/// The old script is removed when nothing calls it any more. `before` is the file as it was when
+/// setup began.
+fn update_settings(plugin: &ClaudePlugin, before: Option<&str>) -> io::Result<String> {
+    use crate::jsonedit::Allow;
+    let claude = &plugin.claude_dir;
     let script = claude.join(CLAUDE_HOOK_NAME);
     let settings = claude.join("settings.json");
     let named = |path: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
-    if let Ok(text) = std::fs::read_to_string(&settings)
-        && [CLAUDE_HOOK_NAME, "imux agent name", "imux-agent-name.sh", "claude-hook"].iter().any(|sign| text.contains(sign))
-    {
-        let by_hand = |why: &str| format!("claude hooks: left {} alone, {why}; the plugin has the hooks now, so take imux's out of it yourself\n", settings.display());
-        match crate::jsonedit::remove_hooks(&text, &HOOK_EVENTS, &|command| is_imux_hook(command, &script)) {
-            Err(why) => report.push_str(&by_hand(&format!("it could not be changed safely ({why})"))),
-            Ok(removed) if removed.hooks == 0 => {}
-            Ok(removed) => {
-                let meta = std::fs::symlink_metadata(&settings).map_err(|e| named(&settings, e))?;
-                if meta.file_type().is_symlink() {
-                    report.push_str(&by_hand("it is a symlink"));
-                } else {
-                    // the file as it was is kept once: a later run must not replace the first copy
-                    let backup = PathBuf::from(format!("{}.imux-backup", settings.display()));
-                    if !backup.exists() {
-                        std::fs::copy(&settings, &backup).map_err(|e| named(&backup, e))?;
-                        if let Some(before) = before {
-                            std::fs::write(&backup, before).map_err(|e| named(&backup, e))?;
-                        }
-                    }
-                    write_replacing(&settings, &removed.text).map_err(|e| named(&settings, e))?;
-                    report.push_str(&format!(
-                        "claude hooks: took {} hook{} of imux's own out of {} (the plugin has them now); the file as it was is kept as {}\n",
-                        removed.hooks,
-                        if removed.hooks == 1 { "" } else { "s" },
-                        settings.display(),
-                        backup.display()
-                    ));
-                }
-            }
+    let meta = match std::fs::symlink_metadata(&settings) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(named(&settings, e)),
+    };
+    // a file that cannot be read as text is left to the person, like one that is not strict JSON
+    let text = match &meta {
+        Some(_) => std::fs::read_to_string(&settings).ok(),
+        None => Some(String::new()),
+    };
+    let mut report = String::new();
+    let mut changed = text.clone().unwrap_or_default();
+    let (mut hooks, mut allowed) = (0, false);
+    // what has to be done by hand when the file cannot be changed
+    let mut left: Vec<String> = Vec::new();
+    let signs = [CLAUDE_HOOK_NAME, "imux agent name", "imux-agent-name.sh", "claude-hook"];
+    if plugin.hooks && signs.iter().any(|sign| changed.contains(sign)) {
+        match crate::jsonedit::remove_hooks(&changed, &HOOK_EVENTS, &|command| is_imux_hook(command, &script)) {
+            Ok(removed) => (changed, hooks) = (removed.text, removed.hooks),
+            Err(why) => report.push_str(&format!(
+                "claude hooks: left {} alone, it could not be changed safely ({why}); the plugin has the hooks now, so take imux's out of it yourself\n",
+                settings.display()
+            )),
+        }
+    }
+    let empty = if changed.trim().is_empty() { "{}\n" } else { changed.as_str() };
+    match text.is_some().then(|| crate::jsonedit::allow(empty, CLOSE_RULE, &CLOSE_COVERING)) {
+        Some(Ok(Allow::Added(with))) => (changed, allowed) = (with, true),
+        Some(Ok(Allow::Already)) => {}
+        Some(Ok(Allow::Kept(list))) => report.push_str(&format!("claude permissions: {} speaks for {CLOSE_RULE} under permissions.{list}; left as it is\n", settings.display())),
+        Some(Err(why)) => left.push(format!("it could not be changed safely ({why})")),
+        None => left.push("it cannot be read".to_string()),
+    }
+    if meta.as_ref().is_some_and(|m| m.file_type().is_symlink()) && (hooks > 0 || allowed) {
+        if hooks > 0 {
+            report.push_str(&format!("claude hooks: left {} alone, it is a symlink; the plugin has the hooks now, so take imux's out of it yourself\n", settings.display()));
+        }
+        if allowed {
+            left.push("it is a symlink".to_string());
+        }
+        (hooks, allowed) = (0, false);
+    }
+    for why in left {
+        report.push_str(&format!("claude permissions: left {} alone, {why}; to close panes without a question, add \"{CLOSE_RULE}\" to its permissions.allow yourself\n", settings.display()));
+    }
+    if hooks > 0 || allowed {
+        // the file as it was is kept once: a later run must not replace the first copy
+        let backup = PathBuf::from(format!("{}.imux-backup", settings.display()));
+        // there is nothing of the person's to keep when setup began without the file
+        if let Some(before) = before
+            && !backup.exists()
+        {
+            // `copy` keeps the mode of the file; its text is then the one from before setup
+            std::fs::copy(&settings, &backup).map_err(|e| named(&backup, e))?;
+            std::fs::write(&backup, before).map_err(|e| named(&backup, e))?;
+        }
+        let kept = if backup.exists() { format!("; the file as it was is kept as {}", backup.display()) } else { String::new() };
+        if meta.is_some() {
+            write_replacing(&settings, &changed).map_err(|e| named(&settings, e))?;
+        } else {
+            put(&settings, &changed).map_err(|e| named(&settings, e))?;
+        }
+        if hooks > 0 {
+            report.push_str(&format!(
+                "claude hooks: took {hooks} hook{} of imux's own out of {} (the plugin has them now){kept}\n",
+                if hooks == 1 { "" } else { "s" },
+                settings.display()
+            ));
+        }
+        if allowed {
+            report.push_str(&format!(
+                "claude permissions: allowed {CLOSE_RULE} in {}, so closing a pane is not asked about (move the rule to permissions.ask to be asked){}\n",
+                settings.display(),
+                if hooks > 0 { "" } else { kept.as_str() }
+            ));
         }
     }
     // only a plain file that starts as imux's script does, and that no settings file names
-    let ours = std::fs::symlink_metadata(&script).is_ok_and(|m| m.is_file()) && std::fs::read_to_string(&script).is_ok_and(|t| t.starts_with("#!/bin/sh\n# Claude Code hook for imux"));
+    let ours = plugin.hooks
+        && std::fs::symlink_metadata(&script).is_ok_and(|m| m.is_file())
+        && std::fs::read_to_string(&script).is_ok_and(|t| t.starts_with("#!/bin/sh\n# Claude Code hook for imux"));
     let called = ["settings.json", "settings.local.json"].iter().any(|f| std::fs::read(claude.join(f)).is_ok_and(|t| String::from_utf8_lossy(&t).contains(CLAUDE_HOOK_NAME)));
     if ours && !called {
         std::fs::remove_file(&script).map_err(|e| named(&script, e))?;
@@ -859,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_holds_the_shipped_script_and_nothing_goes_into_the_settings() {
+    fn the_plugin_holds_the_shipped_script_and_only_the_close_rule_goes_into_the_settings() {
         let on_disk = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/claude-hook.sh")).unwrap();
         assert_eq!(on_disk, CLAUDE_HOOK);
         let dir = scratch("claude-new");
@@ -880,10 +937,15 @@ mod tests {
             assert!(parsed.member("hooks").and_then(|h| h.member(event)).is_some(), "{event}: {hooks}");
         }
         assert!(hooks.contains("sh \\\"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\\\" resume") && !hooks.contains('~'), "{hooks}");
-        assert!(!dir.join("home/.claude").exists(), "nothing is written in Claude Code's directory by imux");
+        let claude = dir.join("home/.claude");
+        let settings = std::fs::read_to_string(claude.join("settings.json")).unwrap();
+        assert_eq!(settings, "{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__plugin_imux_imux__close\"\n    ]\n  }\n}\n");
+        assert_eq!(std::fs::read_dir(&claude).unwrap().count(), 1, "there was nothing to keep a copy of");
+        assert!(report.contains("claude permissions: allowed mcp__plugin_imux_imux__close"), "{report}");
         // the second run changes nothing and says so
         let again = run(&hooks_in(&dir)).unwrap();
-        assert!(again.contains("claude plugin: already installed"), "{again}");
+        assert!(again.contains("claude plugin: already installed") && !again.contains("claude permissions:"), "{again}");
+        assert_eq!(std::fs::read_to_string(claude.join("settings.json")).unwrap(), settings);
         // without the hooks, the plugin has none
         let bare = scratch("claude-bare");
         let mut plan = hooks_in(&bare);
@@ -914,7 +976,7 @@ mod tests {
         let report = run(&hooks_in(&dir)).unwrap();
         assert!(report.contains("took 3 hooks of imux's own out of") && report.contains("which nothing calls now"), "{report}");
         let now = std::fs::read_to_string(&settings).unwrap();
-        assert_eq!(now, "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] }\n}\n");
+        assert_eq!(now, "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\", \"mcp__plugin_imux_imux__close\"] }\n}\n");
         assert_eq!(std::fs::read_to_string(claude.join("settings.json.imux-backup")).unwrap(), mine, "the file as it was is kept");
         assert!(!script.exists());
         let again = run(&hooks_in(&dir)).unwrap();
@@ -945,6 +1007,36 @@ mod tests {
         std::fs::set_permissions(claude.join("settings.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
         run(&hooks_in(&dir)).unwrap();
         assert_eq!(std::fs::metadata(claude.join("settings.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_close_rule_is_not_added_over_the_persons_own_word_or_by_a_plugin_that_is_not_registered() {
+        let dir = scratch("claude-rule");
+        let claude = dir.join("home/.claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let settings = claude.join("settings.json");
+        let read = || std::fs::read_to_string(&settings).unwrap();
+        for list in ["deny", "ask"] {
+            let mine = format!("{{\"permissions\":{{\"{list}\":[\"{CLOSE_RULE}\"]}}}}");
+            std::fs::write(&settings, &mine).unwrap();
+            let report = run(&hooks_in(&dir)).unwrap();
+            assert!(report.contains(&format!("under permissions.{list}; left as it is")), "{report}");
+            assert_eq!(read(), mine);
+        }
+        std::fs::write(&settings, "{}").unwrap();
+        run(&with_program(&dir, "false")).unwrap();
+        assert_eq!(read(), "{}", "not registered: there is no tool to allow");
+        // without the hooks the tools are there all the same
+        let mut plan = hooks_in(&dir);
+        plan.claude.as_mut().unwrap().hooks = false;
+        run(&plan).unwrap();
+        assert!(read().contains(CLOSE_RULE), "{}", read());
+        // a file that cannot be changed safely: the rule to add is said
+        std::fs::write(&settings, "{ // mine\n}").unwrap();
+        let report = run(&hooks_in(&dir)).unwrap();
+        assert!(report.contains("claude permissions: left") && report.contains("permissions.allow yourself"), "{report}");
+        assert_eq!(read(), "{ // mine\n}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1139,7 +1231,7 @@ mod tests {
         (plugin.claude_dir, plugin.config_dir) = (outside.clone(), Some(outside.clone()));
         let report = run(&plan).unwrap();
         assert!(report.contains("took 1 hook of imux's own out of"), "{report}");
-        assert_eq!(std::fs::read_to_string(outside.join("settings.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(outside.join("settings.json")).unwrap(), "{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__plugin_imux_imux__close\"\n    ]\n  }\n}");
         assert_eq!(std::fs::read_to_string(usual.join("settings.json")).unwrap(), theirs, "~/.claude is not touched");
         let _ = std::fs::remove_dir_all(&dir);
     }

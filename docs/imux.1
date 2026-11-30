@@ -1178,7 +1178,22 @@ or refuses,
 .B setup
 prints the two commands for you to run.
 .B setup
-writes no permission rule: Claude Code asks about the plugin's tools as it does about a command.
+adds one permission rule,
+.BR mcp__plugin_imux_imux__close ,
+to
+.B permissions.allow
+in
+.I settings.json
+in Claude Code's directory, so that closing a pane is done without a question (Claude Code's auto
+mode otherwise refuses it);
+.B command\-from\-panes
+still limits it to the panes the caller opened.
+The rule is not added when you have it, or one for all of the plugin's tools, under
+.B permissions.deny
+or
+.BR permissions.ask ,
+so move it there to be asked again.
+Claude Code asks about the other tools as it does about a command.
 The plugin has Claude Code start
 .B imux mcp
 (found on
@@ -1206,8 +1221,8 @@ with
 .B ~
 or by its whole path there, and older ones that run
 .B imux agent name
-or report a resume command by themselves) and changes nothing else: your other settings and hooks
-stay as they are. The file as it was is kept once as
+or report a resume command by themselves). With the permission rule, that is all it changes: your
+other settings and hooks stay as they are. The file as it was is kept once as
 .IR settings.json.imux\-backup ,
 the old script is removed when no settings file there names it any more, and a second run changes
 nothing.
@@ -3077,7 +3092,7 @@ print it and exit.
 It returns at once if the agent already is; it fails if the agent exits, another one takes the pane,
 the pane closes, or the timeout (seconds, default none) passes.
 .TP
-.B "imux agent prompt pane [\-\-wait] [\-\-timeout seconds] [\-\-json] [\-\-] text..."
+.B "imux agent prompt pane [\-\-wait [\-\-timeout seconds]] [\-\-json] [\-\-] text..."
 Type the text into the pane of an agent and press Enter.
 It is typed as a paste (inside the paste markers when the program there asked for them, line
 breaks as Enter, no escape or other control character), at most 8 KiB; the text

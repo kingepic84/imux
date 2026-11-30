@@ -305,6 +305,114 @@ pub fn apply(text: &str, splice: &Splice) -> String {
     out
 }
 
+/// The white space the line that holds byte `at` starts with.
+fn indent_at(text: &str, at: usize) -> String {
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+}
+
+/// The text a person's file already uses for one more level of nesting: a tab when the file indents
+/// with tabs, else two spaces.
+fn step_of(text: &str) -> &'static str {
+    if text.lines().any(|l| l.starts_with('\t')) { "\t" } else { "  " }
+}
+
+/// The splice that adds `item` (already written out, its first line not indented) as the last element
+/// of the array or the last member of the object `container` (given its byte range and the byte
+/// ranges of what it holds now).
+fn append_element(text: &str, container: (usize, usize), spans: &[(usize, usize)], item: &str) -> Splice {
+    let base = indent_at(text, container.0);
+    let step = step_of(text);
+    match spans.last() {
+        Some(&(_, last_end)) => {
+            let multiline = text[container.0..spans[0].0].contains('\n');
+            if multiline {
+                let child = indent_at(text, spans[0].0);
+                let child = if child.is_empty() { format!("{base}{step}") } else { child };
+                Splice { from: last_end, to: last_end, with: format!(",\n{child}{}", reindent(item, &child)) }
+            } else {
+                Splice { from: last_end, to: last_end, with: format!(", {}", compact(item)) }
+            }
+        }
+        _ => {
+            // nothing in it yet: the inside is replaced by the item on a line of its own
+            let child = format!("{base}{step}");
+            Splice { from: container.0 + 1, to: container.1 - 1, with: format!("\n{child}{}\n{base}", reindent(item, &child)) }
+        }
+    }
+}
+
+/// `item` written on several lines relative to column 0, moved to `indent`.
+fn reindent(item: &str, indent: &str) -> String {
+    let mut lines = item.lines();
+    let mut out = lines.next().unwrap_or("").to_string();
+    for line in lines {
+        out.push('\n');
+        if !line.is_empty() {
+            out.push_str(indent);
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// `item` on one line, for an array that is written on one line.
+fn compact(item: &str) -> String {
+    item.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
+/// What `allow` found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Allow {
+    /// The text with the rule added.
+    Added(String),
+    /// A rule there allows it already.
+    Already,
+    /// A rule under `permissions.deny` or `permissions.ask` (named) speaks for it.
+    Kept(&'static str),
+}
+
+/// `text` (a Claude Code `settings.json`) with `rule` in `permissions.allow`, every other byte as it
+/// was. Nothing is added when one of the rules `covering` it (`rule` among them) is there already,
+/// or when the person has one under `deny` or `ask`: those are theirs to decide. An error says why
+/// the file could not be changed.
+pub fn allow(text: &str, rule: &str, covering: &[&str]) -> Result<Allow, String> {
+    let root = parse_root(text)?;
+    let quoted = crate::errcode::json_string(rule);
+    let list = format!("[\n{}{quoted}\n]", step_of(text));
+    let splice = match root.member("permissions") {
+        None => {
+            let member = format!("\"permissions\": {{\n{0}\"allow\": {1}\n}}", step_of(text), reindent(&list, step_of(text)));
+            let members = root.members().unwrap_or(&[]);
+            append_element(text, (root.start, root.end), &spans_of_members(text, members), &member)
+        }
+        Some(permissions) => {
+            let Some(members) = permissions.members() else { return Err("\"permissions\" is not an object".to_string()) };
+            let holds = |name: &str| permissions.member(name).and_then(Node::items).is_some_and(|items| items.iter().any(|i| i.str().is_some_and(|s| covering.contains(&s))));
+            if let Some(name) = ["deny", "ask"].into_iter().find(|name| holds(name)) {
+                return Ok(Allow::Kept(name));
+            }
+            if holds("allow") {
+                return Ok(Allow::Already);
+            }
+            match permissions.member("allow") {
+                None => append_element(text, (permissions.start, permissions.end), &spans_of_members(text, members), &format!("\"allow\": {list}")),
+                Some(allowed) => {
+                    let Some(items) = allowed.items() else { return Err("\"permissions.allow\" is not a list".to_string()) };
+                    append_element(text, (allowed.start, allowed.end), &spans_of_items(items), &quoted)
+                }
+            }
+        }
+    };
+    let changed = apply(text, &splice);
+    let again = parse_root(&changed).map_err(|e| format!("the result would not read back ({e})"))?;
+    let there = again.member("permissions").and_then(|p| p.member("allow")).and_then(Node::items).is_some_and(|items| items.iter().any(|i| i.str() == Some(rule)));
+    if !there {
+        return Err("the result would not hold the rule".to_string());
+    }
+    Ok(Allow::Added(changed))
+}
+
 /// The splice that removes element `index` of the array or the member `index` of the object that
 /// holds `spans` (the byte ranges of its elements), with the comma that belongs to it.
 pub fn remove_element(spans: &[(usize, usize)], index: usize) -> Splice {
@@ -476,6 +584,44 @@ mod tests {
         assert!(parse(&"[".repeat(MAX_DEPTH + 2)).is_err(), "too deep");
         assert!(parse(&format!("[{}]", "0,".repeat(10) + "0")).is_ok());
         assert!(parse(&" ".repeat(MAX_BYTES + 1)).is_err(), "too large");
+    }
+
+    #[test]
+    fn a_rule_is_added_to_the_allowed_ones_and_everything_else_stays() {
+        let rule = "mcp__x__close";
+        let covering = [rule, "mcp__x__*"];
+        let added = |text: &str| match allow(text, rule, &covering).unwrap() {
+            Allow::Added(changed) => {
+                assert_eq!(allow(&changed, rule, &covering), Ok(Allow::Already), "a second time adds nothing: {changed}");
+                changed
+            }
+            other => panic!("{other:?} for {text}"),
+        };
+        assert_eq!(added("{}"), "{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__x__close\"\n    ]\n  }\n}");
+        assert_eq!(added("{\n  \"model\": \"x\"\n}\n"), "{\n  \"model\": \"x\",\n  \"permissions\": {\n    \"allow\": [\n      \"mcp__x__close\"\n    ]\n  }\n}\n");
+        assert_eq!(added("{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\"\n    ]\n  }\n}\n"), "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\",\n      \"mcp__x__close\"\n    ]\n  }\n}\n");
+        assert_eq!(added("{\"permissions\":{\"allow\":[\"Bash(ls)\"]}}"), "{\"permissions\":{\"allow\":[\"Bash(ls)\", \"mcp__x__close\"]}}");
+        assert_eq!(added("{\"permissions\":{\"deny\":[\"Bash(rm)\"]}}"), "{\"permissions\":{\"deny\":[\"Bash(rm)\"], \"allow\": [ \"mcp__x__close\" ]}}");
+        for text in ["{\"permissions\":{}}", "{\"permissions\":{\"allow\":[]}}", "{\n\t\"a\": 1\n}\n", "\u{feff}{\r\n  \"a\": 1\r\n}\r\n"] {
+            added(text);
+        }
+    }
+
+    #[test]
+    fn a_rule_the_person_has_spoken_on_is_not_added() {
+        let rule = "mcp__x__close";
+        let covering = [rule, "mcp__x__*"];
+        for (text, found) in [
+            ("{\"permissions\":{\"allow\":[\"mcp__x__*\"]}}", Allow::Already),
+            ("{\"permissions\":{\"deny\":[\"mcp__x__close\"]}}", Allow::Kept("deny")),
+            ("{\"permissions\":{\"ask\":[\"mcp__x__*\"],\"allow\":[\"mcp__x__close\"]}}", Allow::Kept("ask")),
+        ] {
+            assert_eq!(allow(text, rule, &covering), Ok(found), "{text}");
+        }
+        for (text, why) in [("[]", "not a JSON object"), ("// c\n{}", "byte"), ("{\"permissions\":1}", "not an object"), ("{\"permissions\":{\"allow\":{}}}", "not a list")] {
+            let e = allow(text, rule, &covering).unwrap_err();
+            assert!(e.contains(why), "{text}: {e}");
+        }
     }
 
     #[test]

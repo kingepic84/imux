@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::errcode::json_string;
 use crate::jsonedit::{self, Node, Value};
@@ -36,6 +37,11 @@ const MAX_CALLS: usize = 16;
 const MAX_RESULT: usize = 48 * 1024;
 const MAX_PANES: usize = 32;
 const MAX_LINES: u64 = 2000;
+/// How long a pane has to show the same thing to count as drawn, and how long that is waited for.
+const SETTLE: Duration = Duration::from_millis(300);
+const SETTLE_LIMIT: Duration = Duration::from_secs(3);
+/// What a wait on an agent answers when the agent ended during it.
+const AGENT_EXITED: &str = "agent_not_running: the agent exited";
 
 /// What the client is told about the server as a whole.
 const INSTRUCTIONS: &str = "imux is the terminal multiplexer this session runs in. These tools act on its panes with the same \
@@ -115,8 +121,8 @@ const TOOLS: [Tool; 10] = [
     Tool {
         name: "prompt_agent",
         title: "Prompt an agent",
-        about: "Type a prompt into the agent in a pane you opened. By default waits until the agent is done, idle, blocked or in error, and returns that state with what the pane shows. A timeout or prompt_stalled answer does not mean the text was not delivered: look before sending it again.",
-        schema: r#"{"type":"object","properties":{"pane":{"type":"string","description":"pane id such as %3, or an agent's name"},"text":{"type":"string"},"wait":{"type":"boolean","description":"default true"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"default 600"},"lines":{"type":"integer","minimum":1,"maximum":2000,"description":"default 60"}},"required":["pane","text"],"additionalProperties":false}"#,
+        about: "Type a prompt into the agent in a pane you opened. By default waits until the agent is done, idle, blocked or in error, and returns that state with what the pane shows; if the prompt ends the agent, as /exit does, it says so. With wait false it only sends. A timeout or prompt_stalled answer does not mean the text was not delivered: look before sending it again.",
+        schema: r#"{"type":"object","properties":{"pane":{"type":"string","description":"pane id such as %3, or an agent's name"},"text":{"type":"string"},"wait":{"type":"boolean","description":"default true"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"default 600; used when waiting"},"lines":{"type":"integer","minimum":1,"maximum":2000,"description":"default 100"}},"required":["pane","text"],"additionalProperties":false}"#,
         reads: false,
         destroys: false,
     },
@@ -231,6 +237,8 @@ fn failure(out: &str, err: &str) -> String {
     {
         return format!("{code}: {message}");
     }
+    // the command's log line on the standard error says again what it prints
+    let err = err.lines().filter(|l| !l.starts_with("{\"time\":")).collect::<Vec<_>>().join("\n");
     let text = [err.trim(), out.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
     let text = text.strip_prefix("imux: ").unwrap_or(&text);
     if text.is_empty() { "imux failed and said nothing".to_string() } else { text.to_string() }
@@ -386,13 +394,27 @@ impl Session<'_> {
         Ok(field(&got, "text").unwrap_or_default())
     }
 
-    /// `head`, then what the pane shows; a pane that cannot be read leaves the head alone.
-    fn with_screen(&self, head: String, pane: &str, lines: u64) -> String {
-        match self.screen(pane, lines) {
-            Ok(text) if text.trim().is_empty() => format!("{head}\n(the pane shows nothing)"),
-            Ok(text) => format!("{head}\n--- the pane shows:\n{text}"),
-            Err(e) => format!("{head}\n(the pane could not be read: {e})"),
+    /// What a pane shows once it has stopped changing. An agent says that it is done before it
+    /// has drawn its last screen (Claude Code about 50 ms before), so the screen read at once
+    /// can lack the reply. It is read until two reads a moment apart are the same; a pane that
+    /// never rests is returned as it is after `SETTLE_LIMIT`.
+    fn drawn_screen(&self, pane: &str, lines: u64) -> Result<String, String> {
+        let until = Instant::now() + SETTLE_LIMIT;
+        let mut last = self.screen(pane, lines)?;
+        while !self.job.is_cancelled() {
+            std::thread::sleep(SETTLE);
+            let now = self.screen(pane, lines)?;
+            if now == last || Instant::now() >= until {
+                return Ok(now);
+            }
+            last = now;
         }
+        Ok(last)
+    }
+
+    /// `head`, then what the pane shows.
+    fn with_screen(&self, head: String, pane: &str, lines: u64) -> String {
+        shown(head, self.screen(pane, lines))
     }
 
     fn call(&self, tool: &str, a: &Args) -> Result<String, String> {
@@ -505,19 +527,25 @@ impl Session<'_> {
             }
             "prompt_agent" => {
                 a.only(&["pane", "text", "wait", "timeout_seconds", "lines"])?;
-                let pane = a.pane()?.word();
+                let pane = a.pane()?;
                 let text = a.typed("text")?;
                 let wait = a.flag("wait", true)?;
                 let timeout = a.number("timeout_seconds", 600, 3600)?.to_string();
-                let lines = a.number("lines", 60, MAX_LINES)?;
-                let mut words = vec!["agent", "prompt", "--json", "--timeout", &timeout];
+                let lines = a.number("lines", 100, MAX_LINES)?;
+                // The screen is read afterwards by the pane's number: a name goes with its agent.
+                let pane = if wait { self.number(&pane)? } else { pane.word() };
+                let mut words = vec!["agent", "prompt", "--json"];
+                // the command takes a time limit only together with a wait
                 if wait {
-                    words.push("--wait");
+                    words.extend(["--wait", "--timeout", &timeout]);
                 }
                 words.extend([pane.as_str(), "-"]);
                 match self.feed(&words, text) {
-                    Ok(got) if wait => Ok(self.with_screen(format!("state: {}", field(&got, "state").unwrap_or_default()), &pane, lines)),
+                    Ok(got) if wait => Ok(shown(format!("state: {}", field(&got, "state").unwrap_or_default()), self.drawn_screen(&pane, lines))),
                     Ok(_) => Ok("sent".to_string()),
+                    // The wait begins once the text is typed, so an agent that ended during it
+                    // (as `/exit` makes one) took the text: that is what was asked for.
+                    Err(e) if wait && e == AGENT_EXITED => Ok(shown("sent, and the agent then exited".to_string(), self.drawn_screen(&pane, lines))),
                     // what the pane shows tells what became of the prompt
                     Err(e) if ["timeout:", "prompt_stalled:", "agent_blocked:"].iter().any(|c| e.starts_with(c)) => Err(self.with_screen(e, &pane, lines)),
                     Err(e) => Err(e),
@@ -571,6 +599,15 @@ impl Session<'_> {
         let panes = self.run(&["list-panes", "-a", "-F", format])?;
         let agents = self.run(&["agent", "list", "--json"])?;
         Ok(pane_list(&panes, &agents, self.own_pane))
+    }
+}
+
+/// `head`, then what the pane shows; a pane that could not be read leaves the head and says so.
+fn shown(head: String, screen: Result<String, String>) -> String {
+    match screen {
+        Ok(text) if text.trim().is_empty() => format!("{head}\n(the pane shows nothing)"),
+        Ok(text) => format!("{head}\n--- the pane shows:\n{text}"),
+        Err(e) => format!("{head}\n(the pane could not be read: {e})"),
     }
 }
 
@@ -992,8 +1029,112 @@ mod tests {
         assert_eq!(words(&ran[0]), "pane run --json 4 -");
         assert_eq!(ran[0].1.as_deref(), Some("--help; echo \"hi\""));
         let (_, _, ran) = one("prompt_agent", r#"{"pane":"rev","text":"--wait\nnow","wait":false,"timeout_seconds":5}"#, Vec::new());
-        assert_eq!(words(&ran[0]), "agent prompt --json --timeout 5 rev -");
+        assert_eq!(words(&ran[0]), "agent prompt --json rev -");
         assert_eq!(ran[0].1.as_deref(), Some("--wait\nnow"));
+    }
+
+    #[test]
+    fn a_failure_does_not_repeat_the_log_line_of_the_command() {
+        let log = "{\"time\":\"2026-11-30T21:19:35.811Z\",\"level\":\"error\",\"msg\":\"imux: can't find pane: %99\"}\n";
+        assert_eq!(failure("imux: can't find pane: %99\n", log), "can't find pane: %99");
+        assert_eq!(failure("", "sh: not found\n"), "sh: not found", "other words on the standard error stay");
+    }
+
+    /// The fake answers anything, so this holds what the tools run against the real command line:
+    /// a flag that is misspelled, or not allowed without another, is found here.
+    #[test]
+    fn every_command_a_tool_runs_is_one_the_command_line_takes() {
+        let calls = [
+            ("list", "{}"),
+            ("read", r#"{"pane":"1","lines":5}"#),
+            ("open", r#"{"where":"right","cwd":"/tmp"}"#),
+            ("open", r#"{"where":"below"}"#),
+            ("open", r#"{"where":"window"}"#),
+            ("run", r#"{"pane":"rev","command":"ls","wait_for":"-x","timeout_seconds":2,"lines":3}"#),
+            ("wait_output", r#"{"pane":"1","text":"--json"}"#),
+            ("close", r#"{"panes":["1","rev"]}"#),
+            ("start_agent", r#"{"name":"rev","pane":"1","kind":"claude","args":["--model","x"],"timeout_seconds":5}"#),
+            ("start_agent", r#"{"name":"rev","pane":"1"}"#),
+            ("prompt_agent", r#"{"pane":"1","text":"x","wait":false}"#),
+            ("prompt_agent", r#"{"pane":"1","text":"x","wait":false,"timeout_seconds":5}"#),
+            ("prompt_agent", r#"{"pane":"rev","text":"x","timeout_seconds":5}"#),
+            ("wait_agent", r#"{"pane":"1","until":["done","error"],"timeout_seconds":5}"#),
+            ("wait_agent", r#"{"pane":"rev"}"#),
+            ("name_agent", r#"{"pane":"1","name":"rev"}"#),
+            ("name_agent", r#"{"pane":"1","name":""}"#),
+        ];
+        assert!(TOOLS.iter().all(|t| calls.iter().any(|(name, _)| *name == t.name)), "every tool is covered");
+        for (tool, arguments) in calls {
+            let (_, _, ran) = one(tool, arguments, vec![("display-message", Ok("%8\n"))]);
+            assert!(!ran.is_empty(), "{tool} {arguments} ran nothing");
+            for (mut line, _) in ran {
+                if line[0] != "agent" && line[0] != "pane" {
+                    assert!(crate::server::knows_command(&line[0]), "{tool}: {line:?}");
+                    continue;
+                }
+                // a name is turned into its pane's number before the words are read
+                if let Some(at) = crate::cli::agent_ref_index(&line)
+                    && !crate::cli::is_pane_number(&line[at])
+                {
+                    line[at] = "3".to_string();
+                }
+                let parsed = crate::cli::tree().try_get_matches_from(std::iter::once("imux".to_string()).chain(line.iter().cloned()));
+                assert!(parsed.is_ok(), "{tool} {arguments}: {line:?}: {}", parsed.unwrap_err());
+            }
+        }
+    }
+
+    /// Answers each read of a pane with the next of `screens`, and keeps giving the last.
+    struct Drawing {
+        prompt: Result<&'static str, &'static str>,
+        screens: Mutex<Vec<&'static str>>,
+    }
+
+    impl Imux for Drawing {
+        fn run(&self, _: &Job, args: &[String], _: Option<&str>) -> Result<String, String> {
+            if args[1] != "read" {
+                return self.prompt.map(str::to_string).map_err(str::to_string);
+            }
+            let mut screens = lock(&self.screens);
+            let shown = if screens.len() > 1 { screens.remove(0) } else { screens[0] };
+            Ok(format!("{{\"text\":{}}}", json_string(shown)))
+        }
+    }
+
+    fn prompted(prompt: Result<&'static str, &'static str>, screens: &[&'static str]) -> (String, bool) {
+        let imux = Arc::new(Drawing { prompt, screens: Mutex::new(screens.to_vec()) });
+        let out = Arc::new(Mutex::new(Vec::new()));
+        // the input stays open until the answer is there: its end would give the call up
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let served = {
+            let out = out.clone();
+            std::thread::spawn(move || serve(io::BufReader::new(reader), out, imux, inside()))
+        };
+        writeln!(writer, "{}", call("prompt_agent", r#"{"pane":"1","text":"x"}"#)).unwrap();
+        while !lock(&out).contains(&b'\n') {
+            std::thread::yield_now();
+        }
+        drop(writer);
+        served.join().unwrap().unwrap();
+        let line = String::from_utf8(lock(&out).clone()).unwrap();
+        let root = jsonedit::parse(line.trim()).unwrap();
+        let text = root.member("result").and_then(|r| r.member("content")).and_then(Node::items).unwrap()[0].member("text").and_then(Node::str).unwrap().to_string();
+        (text, line.contains("\"isError\":true"))
+    }
+
+    #[test]
+    fn a_prompt_returns_the_screen_once_it_is_drawn() {
+        let (text, failed) = prompted(Ok(r#"{"state":"done"}"#), &["still working", "the reply", "the reply"]);
+        assert!(!failed);
+        assert_eq!(text, "state: done\n--- the pane shows:\nthe reply");
+    }
+
+    #[test]
+    fn a_prompt_that_ends_the_agent_is_a_success_and_other_losses_are_not() {
+        let (text, failed) = prompted(Err("agent_not_running: the agent exited"), &["$ "]);
+        assert!(!failed && text.starts_with("sent, and the agent then exited\n"), "{text}");
+        let (text, failed) = prompted(Err("agent_not_running: pane 1 has no agent record"), &["$ "]);
+        assert!(failed && text == "agent_not_running: pane 1 has no agent record", "{text}");
     }
 
     #[test]

@@ -35,7 +35,7 @@ const USAGES: &[(&str, &str)] = &[
     ("events", "usage: imux events [--types name,name,...] [--since seq] [--wait event [--match key=value]... [--timeout ms]]"),
     ("agent get", "usage: imux agent get [pane | --current] [--json]"),
     ("agent wait", "usage: imux agent wait [pane | --current] [--until idle,working,done,blocked,error] [--timeout seconds] [--json]"),
-    ("agent prompt", "usage: imux agent prompt pane [--wait] [--timeout seconds] [--json] [--] text...  (text - reads standard input)"),
+    ("agent prompt", "usage: imux agent prompt pane [--wait [--timeout seconds]] [--json] [--] text...  (text - reads standard input)"),
     ("agent read", "usage: imux agent read pane [--lines n] [--ansi] [--json]"),
     ("agent name", "usage: imux agent name pane (name | --clear) [--json]"),
     (

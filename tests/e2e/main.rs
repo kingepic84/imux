@@ -86,6 +86,8 @@ mod s_spawnlinks;
 mod q_spawnrestore;
 mod q_setupclaude;
 mod q_mcp;
+mod q_mcpprompt;
+mod q_errorline;
 mod q_setupplugin;
 mod q_claudeconfigdir;
 mod q_claudehook;
