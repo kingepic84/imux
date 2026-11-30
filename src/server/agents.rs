@@ -7,6 +7,7 @@ use super::modes::{Key, Mode};
 use super::{MOUSE_MOTION, MOUSE_WHEEL, Mouse, Server};
 use crate::render::agentview::{self, Hit, Shape};
 use crate::session::agent::{self, AgentRecord};
+use crate::session::chrome;
 use crate::session::layout::PaneId;
 use crate::session::{Pane, Session};
 use crate::term::status::{Kind, State};
@@ -133,6 +134,17 @@ pub fn last_lines(pane: &Pane, n: usize) -> Vec<String> {
     }
     let skip = lines.len().saturating_sub(n);
     lines.split_off(skip)
+}
+
+/// What the panel previews of a pane: its last `n` lines, and of an agent whose screen imux knows
+/// the last `n` lines of its output, without its input box and status lines (see
+/// `session::chrome`).
+fn preview_of(pane: &Pane, n: usize) -> Vec<String> {
+    if !chrome::is_claude(pane.agent.as_ref().and_then(|r| r.app.as_deref())) {
+        return last_lines(pane, n);
+    }
+    let screen = last_lines(pane, usize::MAX);
+    chrome::last(chrome::output(&screen.iter().map(String::as_str).collect::<Vec<_>>()).lines, n)
 }
 
 impl Server {
@@ -269,7 +281,7 @@ impl Server {
         let preview = rows
             .get(selected)
             .and_then(|r| self.sessions.iter().find(|s| s.id == r.session)?.windows.get(r.window)?.panes.get(&r.pane))
-            .map(|p| last_lines(p, preview_lines))
+            .map(|p| preview_of(p, preview_lines))
             .unwrap_or_default();
         Some(AgentDraw { shape: panel.shape, rows: self.view_rows(&rows), selected, preview_lines, preview })
     }
@@ -557,6 +569,19 @@ mod tests {
         assert_eq!(age(Duration::from_secs(5)), "5s");
         assert_eq!(age(Duration::from_secs(125)), "2m");
         assert_eq!(age(Duration::from_secs(7300)), "2h");
+    }
+
+    #[test]
+    fn the_preview_of_claude_is_its_output_and_not_its_input_box_or_status_lines() {
+        let mut p = pane(Some(State::Done), None);
+        let rule = "\u{2500}".repeat(10);
+        p.term = crate::term::Terminal::new(40, 12, 0);
+        p.term.feed(format!("\u{25cf} PONG\r\n\r\n\u{273b} Baked for 1s\r\n\r\n{rule}\r\n\u{276f} \r\n{rule}\r\n status\r\n mode on").as_bytes());
+        // a program imux does not know, or one that did not say what it is, is shown as it is
+        assert_eq!(preview_of(&p, 2), [" status", " mode on"]);
+        p.agent.as_mut().unwrap().app = Some("claude-code".to_string());
+        assert_eq!(preview_of(&p, 8), ["\u{25cf} PONG"]);
+        assert_eq!(preview_of(&p, 1), ["\u{25cf} PONG"]);
     }
 
     #[test]

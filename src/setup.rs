@@ -277,19 +277,15 @@ fn json_string(text: &str) -> String {
 /// hook script names it, so that an upgrade that moves the binary (Homebrew does) changes nothing.
 pub const MCP_CONFIG: &str = "{\n  \"mcpServers\": {\n    \"imux\": { \"command\": \"imux\", \"args\": [\"mcp\"] }\n  }\n}\n";
 
-/// The plugin's hooks: the session's name on every prompt and at the start of a session, and the
-/// way back at the start of a session. Claude Code puts the plugin's own directory in place of the
-/// variable.
+/// The plugin's hooks: the way back to the conversation, at the start of a session and with every
+/// prompt (see the script). Claude Code puts the plugin's own directory in place of the variable.
 pub const HOOKS_CONFIG: &str = r#"{
   "hooks": {
     "SessionStart": [
-      { "hooks": [
-        { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" session" },
-        { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" resume" }
-      ] }
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" resume" }] }
     ],
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" session" }] }
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" prompt" }] }
     ]
   }
 }

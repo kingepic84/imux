@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod chrome;
 pub mod layout;
 pub mod popup;
 

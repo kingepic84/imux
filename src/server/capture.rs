@@ -28,6 +28,8 @@ pub struct Capture<'a> {
     pub spawned: &'a std::collections::HashMap<crate::session::layout::PaneId, crate::session::layout::PaneId>,
     /// The agent names of restored panes whose program has not reported yet.
     pub names: &'a std::collections::HashMap<crate::session::layout::PaneId, String>,
+    /// The session names of restored panes whose program has not reported yet.
+    pub sessions: &'a std::collections::HashMap<crate::session::layout::PaneId, super::names::SessionName>,
 }
 
 /// The pane's shell and the foreground process, as far as the system says (PowerShell runs its
@@ -129,7 +131,7 @@ fn redact(argv: Vec<String>, keep: &[String]) -> Vec<String> {
 }
 
 fn blank() -> SPane {
-    SPane { cwd: String::new(), argv: Vec::new(), claude: false, resume: None, outer: Vec::new(), name: None }
+    SPane { cwd: String::new(), argv: Vec::new(), claude: false, resume: None, outer: Vec::new(), name: None, session: None, previous: None }
 }
 
 /// Programs between the pane's shell (`child`) and the foreground one (`fg`), outermost first, as
@@ -191,7 +193,11 @@ fn pane(p: &Pane, cap: &Capture, id: crate::session::layout::PaneId) -> SPane {
     }
     let resume = p.agent.as_ref().and_then(|a| a.resume.clone());
     let name = p.agent.as_ref().and_then(|a| a.name.clone()).or_else(|| cap.names.get(&id).cloned());
-    SPane { cwd, argv, claude, resume, outer, name }
+    let (session, previous) = match &p.agent {
+        Some(record) => (record.session.clone(), record.previous_session.clone()),
+        None => cap.sessions.get(&id).and_then(|s| s.saved.clone()).unwrap_or_default(),
+    };
+    SPane { cwd, argv, claude, resume, outer, name, session, previous }
 }
 
 fn base(path: &str) -> &str {

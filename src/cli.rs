@@ -297,7 +297,7 @@ pub fn name_command() -> Command {
 
 pub fn session_command() -> Command {
     Command::new("session")
-        .about("give the agent in a pane the name of the program's own session (Claude Code's /rename), as its hook does; agent get shows it with the one before")
+        .about("give the agent in a pane the name of the program's own session, for one that does not put it in its terminal title; agent get shows it with the one before")
         .override_usage("imux agent session [OPTIONS] <pane> <name|--clear>")
         .arg(pane_arg().required(true))
         .arg(json_arg())

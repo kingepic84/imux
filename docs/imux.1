@@ -1201,15 +1201,22 @@ The plugin has Claude Code start
 in its sessions, so that an agent can use imux through tools (see
 .BR "Tools for Claude Code" ),
 and run a hook, a script that is part of the plugin, at the start of a session and on every prompt.
-The hook tells imux the name of the Claude Code session in the pane
-.RB ( agent\ session ),
-so the agent panel shows it and an agent can read it (the name an agent was given with
-.B agent name
-is never changed by it), and at the start of a session it reports how to bring the conversation
-back
+The hook reports how to bring the conversation back
 .RB ( "claude \-\-resume" " and the session's id, see " "AGENT STATUS" ),
 so a restored pane continues its own conversation and not the latest one of the directory.
-It prints nothing, always succeeds, and does nothing outside imux.
+A new or cleared session that has had no prompt has no conversation yet: until the first one it
+reports plain
+.BR claude ,
+so that such a pane starts a new session.
+The session's name needs no hook (see
+.BR "agent session" ):
+the hook says it only when Claude Code is told not to put it in the terminal title, with the
+variable
+.B CLAUDE_CODE_DISABLE_TERMINAL_TITLE
+or the setting
+.B terminalTitleFromRename
+set to false, and then a rename shows at your next prompt.
+It keeps the state the pane is in, prints nothing, always succeeds, and does nothing outside imux.
 Earlier versions of imux put the hook into
 .I settings.json
 in Claude Code's directory, with the script beside it.
@@ -3195,15 +3202,23 @@ which a plugin may run with
 (look only) turns a name into a pane number.
 .TP
 .B "imux agent session pane (name | \-\-clear) [\-\-json]"
-Tell imux the name of the program's own session in a pane (Claude Code's
-.B /rename
-gives a session one; the hook that
-.B imux setup
-installs says it, see
-.BR setup ),
-or with
+Tell imux the name of the program's own session in a pane, or with
 .B \-\-clear
 take it off.
+.IP
+Claude Code needs no help with it: it puts the name given with
+.B /rename
+or
+.BR \-\-name ,
+or else a topic it gives the session itself, in the terminal title, and imux takes the session
+name from there as soon as the title changes.
+Only a title set by the program that reports as Claude Code counts, not the shell's, and not the
+program's own name, which it shows while a session has neither.
+A name said with this command (as the hook does when the titles do not carry it, see
+.BR setup )
+is not changed by titles until it is taken off.
+Both the name and the one before it are saved with the layout and come back after a restore.
+.IP
 It is free text, not an agent name: cleaned of control characters and cut at 128 characters, and
 it is data from the program, never an instruction.
 It belongs to the record like the agent name does (it stays through new states of the same
@@ -3220,7 +3235,9 @@ and
 .B \-\-json
 under those names), so an agent that sees a session name it does not recognize can read what the
 session was called before.
-The agent panel shows the session name for an agent that has no agent name.
+The agent panel shows the session name for an agent that has no agent name: a name given with
+.B "agent name"
+always shows instead.
 A program in a pane may do this in its own pane and in a pane it spawned, like
 .BR "agent name" ;
 underneath it is the socket command
@@ -3495,6 +3512,14 @@ and the other limits apply, and a refusal carries the same error code.
 never moves the focus, a command and a prompt are passed on the standard input and so are never
 read as flags, and what a pane shows is returned without control characters.
 It is data from the program in the pane, as everywhere.
+Of a Claude Code pane the tools return the output alone, as the agent panel's preview does (see
+.BR agent\-panel\-preview ),
+so a few lines are lines of the reply;
+.B "agent read"
+and
+.B capture\-pane
+show the screen as it is.
+A prompt that fails to start or end in time also says what is left in the input box.
 Outside a pane (without
 .BR IMUX_ENV )
 the server offers no tools.
@@ -3588,7 +3613,11 @@ size of the overlay in percent of the screen (70 and 60)
 .B agent\-panel\-preview
 .TQ
 .B agent\-panel\-preview\-lines
-whether to show the selected pane's last lines, and how many rows (8)
+whether to show the selected pane's last lines, and how many rows (8).
+Of a Claude Code pane they are the last lines of its output: its input box with the status lines
+under it, the spinner above it, and the lines that say when a turn ended are left out, so that
+what the agent said is what shows.
+A screen without the input box, such as a permission dialog, keeps its lines.
 .TP
 .B agent\-panel\-sort
 .B state

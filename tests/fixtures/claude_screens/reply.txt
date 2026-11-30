@@ -1,0 +1,20 @@
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 · Claude Pro
+ ▝▝   ▝▝   ~/work
+
+
+❯ Reply with a short markdown bullet list of three fruits, then the word PONG on its own line.
+
+● - Apple
+  - Banana
+  - Cherry
+
+  PONG
+
+✻ Sautéed for 0s · done 5:34 PM
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  user@host:/work | 5h ████░░░░░░ 35% | 7d ██░░░░░…
+  ⏸ manual mode on

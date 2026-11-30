@@ -1,7 +1,10 @@
-//! `examples/claude-hook.sh`, the script `imux setup` puts in Claude Code's directory: `session` tells imux
-//! the name of the Claude Code session in the pane (and never changes the agent's own name), `resume` tells imux how to bring the
-//! conversation back (claude --resume SESSION_ID), it takes the id from `session_id` or else from the
-//! name of the transcript, and it prints nothing and succeeds outside imux and on odd input.
+//! `examples/claude-hook.sh`, the script of imux's Claude Code plugin: `resume` (at the start of a
+//! session) and `prompt` (with every prompt) tell imux how to bring the conversation back. A new or
+//! cleared session has no conversation on disk yet, so a restored pane starts a new session
+//! (`claude`) instead of failing to resume it; from the first prompt on it is `claude --resume
+//! SESSION_ID`. The id comes from `session_id` or else from the name of the transcript, and the
+//! script prints nothing and succeeds outside imux and on odd input. The session's name is not its
+//! business.
 use crate::support::*;
 use std::process::Command;
 use std::time::Duration;
@@ -21,7 +24,7 @@ fn q_claudehook() {
     let tr = p(&transcript);
 
     t.section("outside imux and on odd input it does nothing and succeeds");
-    for what in ["session", "resume", "nonsense", ""] {
+    for what in ["resume", "prompt", "session", "nonsense", ""] {
         let out = Command::new("sh")
             .arg(&script)
             .arg(what)
@@ -43,38 +46,55 @@ fn q_claudehook() {
     assert!(e.ready("%0", Duration::from_millis(500)));
     hold(&e, "0");
     let report = "printf '\\033]7501;state=idle:app=claude-code\\033\\\\' >/dev/tty; n=0; until imux agent get \"$IMUX_PANE_ID\" >/dev/null 2>&1 || [ $n -ge 300 ]; do n=$((n+1)); done";
-    let json = format!("{{\"session_id\":\"sess-111\",\"transcript_path\":\"{tr}\",\"hook_event_name\":\"SessionStart\"}}");
-    // an agent name that something else gave stays whatever the hook says
-    let (rc, o) = in_pane(&e, "0", &format!("{report}; imux agent name \"$IMUX_PANE_ID\" boss; printf '%s' '{json}' | sh {script} session; echo session-rc=$?; imux agent get \"$IMUX_PANE_ID\""));
-    t.ok("session succeeds", rc == 0 && o.contains("session-rc=0"));
-    t.ok("the agent has the session's name as text", o.contains("agent_session: Homelab and imux"));
-    t.ok("and keeps the name it was given", o.contains("name: boss"));
-    t.ok("there is no name before it yet", !o.contains("previous_agent_session"));
-    // the same name on every prompt changes nothing: the name before it is not pushed
-    let (_, o) = in_pane(&e, "0", &format!("printf '%s' '{json}' | sh {script} session; printf '%s' '{json}' | sh {script} session; imux agent get \"$IMUX_PANE_ID\""));
-    t.ok("the same name again leaves the current and the previous alone", o.contains("agent_session: Homelab and imux") && !o.contains("previous_agent_session"));
-    // a rename shows, and the name before it is kept apart
-    let second = e.write("sessions/second.jsonl", "{\"type\":\"custom-title\",\"customTitle\":\"Second name\",\"sessionId\":\"x\"}\n");
-    let json2 = format!("{{\"session_id\":\"sess-111\",\"transcript_path\":\"{}\"}}", p(&second));
-    let (_, o) = in_pane(&e, "0", &format!("printf '%s' '{json2}' | sh {script} session; imux agent get \"$IMUX_PANE_ID\""));
-    t.ok("a rename is the current name", o.contains("agent_session: Second name"));
-    t.ok("and the name before it is kept", o.contains("previous_agent_session: Homelab and imux"));
-    let (_, o) = in_pane(&e, "0", &format!("printf '%s' '{json2}' | sh {script} session; imux agent get --json \"$IMUX_PANE_ID\""));
-    t.ok("saying the new name again keeps both as they are", o.contains("\"agent_session\":\"Second name\"") && o.contains("\"previous_agent_session\":\"Homelab and imux\""));
-    let (rc, o) = in_pane(&e, "0", &format!("{report}; printf '%s' '{json}' | sh {script} resume; echo resume-rc=$?"));
-    t.ok("resume succeeds", rc == 0 && o.contains("resume-rc=0") && o.trim() == "resume-rc=0");
-    let r = e.run(&["save", "hooksnap"]);
-    t.ok("saving works", r.code == 0);
-    let snap = std::fs::read_to_string(e.path("state/snapshots/hooksnap.imux")).unwrap_or_default();
-    t.ok("the snapshot holds the way back, with the id from session_id", snap.contains("--resume") && snap.contains("sess-111"));
+    // run the hook on `json`, and give back what imux saved to bring the pane back
+    let saved = |what: &str, json: &str, name: &str| {
+        let (rc, o) = in_pane(&e, "0", &format!("{report}; printf '%s' '{json}' | sh {script} {what}; echo hook-rc=$?"));
+        assert!(rc == 0 && o.trim() == "hook-rc=0", "{what}: {o}");
+        assert_eq!(e.run(&["save", name]).code, 0);
+        std::fs::read_to_string(e.path(&format!("state/snapshots/{name}.imux"))).unwrap_or_default()
+    };
+    let missing = format!("{{\"session_id\":\"sess-new\",\"transcript_path\":\"{}\",\"source\":\"startup\"}}", p(&e.path("sessions/not-there.jsonl")));
+    let snap = saved("resume", &missing, "fresh");
+    t.ok("a session that has had no prompt is started anew", snap.contains("+resume 1 claude") && !snap.contains("sess-new"));
+    let snap = saved("prompt", &missing, "prompted");
+    t.ok("with its first prompt it is resumed by its id", snap.contains("+resume 3 claude --resume sess-new"));
+    let json = format!("{{\"session_id\":\"sess-111\",\"transcript_path\":\"{tr}\",\"source\":\"resume\"}}");
+    let snap = saved("resume", &json, "resumed");
+    t.ok("a conversation that is on disk is resumed, with the id from session_id", snap.contains("+resume 3 claude --resume sess-111"));
+    let (_, o) = in_pane(&e, "0", "imux agent get \"$IMUX_PANE_ID\"");
+    t.ok("the hook gives no session name", !o.contains("agent_session"));
 
     t.section("the id from the name of the transcript");
     let only_path = format!("{{\"transcript_path\":\"{tr}\"}}");
-    let (rc, o) = in_pane(&e, "0", &format!("{report}; printf '%s' '{only_path}' | sh {script} resume; echo resume-rc=$?"));
-    t.ok("resume succeeds without session_id", rc == 0 && o.contains("resume-rc=0"));
-    e.run(&["save", "hooksnap2"]);
-    let snap = std::fs::read_to_string(e.path("state/snapshots/hooksnap2.imux")).unwrap_or_default();
-    t.ok("and takes the id from the transcript's name", snap.contains("0b1f6c3e-aaaa-bbbb-cccc-123456789abc"));
+    let snap = saved("resume", &only_path, "bypath");
+    t.ok("and takes the id from the transcript's name", snap.contains("--resume 0b1f6c3e-aaaa-bbbb-cccc-123456789abc"));
+    let working = "printf '\\033]7501;state=working:app=claude-code\\033\\\\' >/dev/tty; n=0; until imux agent get \"$IMUX_PANE_ID\" | grep -q 'state: working' || [ $n -ge 300 ]; do n=$((n+1)); done";
+    let (_, o) = in_pane(&e, "0", &format!("{working}; printf '%s' '{only_path}' | sh {script} prompt; imux agent get \"$IMUX_PANE_ID\""));
+    t.ok("the hook keeps the state the pane is in", o.contains("state: working"));
+
+    t.section("the session's name, only when Claude Code will not title the terminal");
+    let titled = |env: &str, json: &str| in_pane(&e, "0", &format!("{report}; printf '%s' '{json}' | {env} sh {script} prompt; imux agent get \"$IMUX_PANE_ID\"")).1;
+    let named = |title: &str| format!("{{\"session_id\":\"s\",\"transcript_path\":\"{tr}\",\"session_title\":\"{title}\"}}");
+    for env in ["", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=0", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE="] {
+        let o = titled(env, &named("from the input"));
+        t.ok(&format!("'{env}': the title takes care of it, the hook says nothing"), !o.contains("agent_session"));
+    }
+    let o = titled("CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1", &named("from the input"));
+    t.ok("with titles off the hook gives the name from session_title", o.contains("agent_session: from the input"));
+    let o = titled("CLAUDE_CODE_DISABLE_TERMINAL_TITLE=TRUE", &only_path);
+    t.ok("or else from the transcript", o.contains("agent_session: Homelab and imux") && o.contains("previous_agent_session: from the input"));
+    let config = e.path("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("settings.json"), "{\n  \"terminalTitleFromRename\" : false\n}\n").unwrap();
+    let o = titled(&format!("CLAUDE_CONFIG_DIR={}", p(&config)), &named("by the setting"));
+    t.ok("also when the setting keeps /rename out of the title", o.contains("agent_session: by the setting"));
+    let project = e.path("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    std::fs::write(project.join(".claude/settings.local.json"), "{\"terminalTitleFromRename\":false}").unwrap();
+    let o = titled("", &format!("{{\"session_id\":\"s\",\"cwd\":\"{}\",\"session_title\":\"of the project\"}}", p(&project)));
+    t.ok("in the project's settings too", o.contains("agent_session: of the project"));
+    let (_, o) = in_pane(&e, "0", &format!("imux agent name \"$IMUX_PANE_ID\" boss; printf '%s' '{}' | CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 sh {script} prompt; imux agent list", named("renamed again")));
+    t.ok("a name given with imux agent name shows instead", o.contains("\tboss\t") && !o.contains("\trenamed again\t"));
     e.kill_server();
     t.finish();
 }

@@ -27,7 +27,7 @@ fn q_hookpath() {
     let r = e.run(&["setup", "--no-man", "--no-shell"]);
     let text = std::fs::read_to_string(&hooks).unwrap_or_default();
     t.ok("setup succeeds", r.code == 0);
-    t.ok("the commands name the script through the plugin's directory", ["session", "resume"].iter().all(|w| text.contains(&format!("sh \\\"${{CLAUDE_PLUGIN_ROOT}}/hooks/imux-claude-hook.sh\\\" {w}"))));
+    t.ok("the commands name the script through the plugin's directory", ["resume", "prompt"].iter().all(|w| text.contains(&format!("sh \\\"${{CLAUDE_PLUGIN_ROOT}}/hooks/imux-claude-hook.sh\\\" {w}"))));
     t.ok("and none holds a tilde", !text.contains('~'));
 
     for (what, name) in [("with a tilde", "~/.claude/imux-claude-hook.sh"), ("with the whole path", script.as_str())] {

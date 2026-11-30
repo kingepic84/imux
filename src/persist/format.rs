@@ -97,9 +97,11 @@ fn tree(t: &STree, out: &mut String) {
                     }
                 }
             }
-            if let Some(name) = &p.name {
-                out.push_str(" +name ");
-                out.push_str(&esc(name));
+            // each is a word and a value at the end of the line, which an older reader passes over
+            for (key, value) in [("+name", &p.name), ("+session", &p.session), ("+previous", &p.previous)] {
+                if let Some(value) = value {
+                    out.push_str(&format!(" {key} {}", esc(value)));
+                }
             }
             out.push('\n');
         }
@@ -356,11 +358,17 @@ fn node(r: &mut Reader, depth: usize, panes: &mut usize) -> Result<STree, Format
         }
         rest = &rest[at..];
     }
-    let name = match rest {
-        ["+name", token, ..] => Some(r.text(token)?).filter(|n| crate::session::agent::valid_name(n)),
-        _ => None,
-    };
-    Ok(Shape::Leaf(SPane { cwd, argv, claude, resume, outer, name }))
+    let (mut name, mut session, mut previous) = (None, None, None);
+    while let [key, token, more @ ..] = rest {
+        match *key {
+            "+name" => name = Some(r.text(token)?).filter(|n| crate::session::agent::valid_name(n)),
+            "+session" => session = Some(r.text(token)?),
+            "+previous" => previous = Some(r.text(token)?),
+            _ => break,
+        }
+        rest = more;
+    }
+    Ok(Shape::Leaf(SPane { cwd, argv, claude, resume, outer, name, session, previous }))
 }
 
 #[cfg(test)]
@@ -368,7 +376,7 @@ mod tests {
     use super::*;
 
     fn pane(cwd: &str, argv: &[&str], claude: bool) -> STree {
-        Shape::Leaf(SPane { cwd: cwd.into(), argv: argv.iter().map(|s| s.to_string()).collect(), claude, resume: None, outer: Vec::new(), name: None })
+        Shape::Leaf(SPane { cwd: cwd.into(), argv: argv.iter().map(|s| s.to_string()).collect(), claude, resume: None, outer: Vec::new(), name: None, session: None, previous: None })
     }
 
     fn sample() -> Snapshot {
@@ -516,6 +524,21 @@ mod tests {
         let Shape::Leaf(p) = &mut **a else { panic!("a leaf") };
         p.resume = resume.map(|r| r.iter().map(|s| s.to_string()).collect());
         snap
+    }
+
+    #[test]
+    fn session_names_round_trip_after_the_agent_name_and_alone() {
+        for (name, session, previous) in [(Some("rev"), Some("Second name ü"), Some("First")), (None, Some("only"), None), (None, None, Some("before"))] {
+            let mut snap = with_resume(Some(&["claude", "--resume", "x"]));
+            let Shape::Branch { a, .. } = &mut snap.sessions[1].windows[0].tree else { panic!("a split") };
+            let Shape::Leaf(p) = &mut **a else { panic!("a leaf") };
+            (p.name, p.session, p.previous) = (name.map(str::to_string), session.map(str::to_string), previous.map(str::to_string));
+            let text = encode(&snap);
+            assert_eq!(decode(&text).unwrap(), snap, "{text}");
+            // what an older imux reads of it: the line up to the words it knows
+            let older = text.replace(" +session ", " +unknown ").replace(" +previous ", " +other ");
+            assert!(decode(&older).is_ok(), "words it does not know are passed over: {older}");
+        }
     }
 
     #[test]

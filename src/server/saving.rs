@@ -19,7 +19,7 @@ impl Server {
         capture::snapshot(
             &self.sessions,
             self.recent,
-            &capture::Capture { claude: &claude, keep: &commands, shell: &self.shell(), kept: &self.kept_dirs, names: &self.pending_names, spawned: &self.spawned_by },
+            &capture::Capture { claude: &claude, keep: &commands, shell: &self.shell(), kept: &self.kept_dirs, names: &self.pending_names, sessions: &self.session_names, spawned: &self.spawned_by },
         )
     }
 

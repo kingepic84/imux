@@ -33,6 +33,9 @@ pub struct SPane {
     /// The name of the agent in the pane (`imux agent name`), given back to the first record the
     /// restored pane gets.
     pub name: Option<String>,
+    /// The name of the program's own session, and the name before it, given back the same way.
+    pub session: Option<String>,
+    pub previous: Option<String>,
 }
 
 /// A window's splits with a pane in each leaf, leaves in `Layout::panes` order.
@@ -498,7 +501,7 @@ mod tests {
     }
 
     fn snap(name: &str) -> Snapshot {
-        let leaf = |cwd: &str| Shape::Leaf(SPane { cwd: cwd.into(), argv: vec![], claude: false, resume: None, outer: Vec::new(), name: None });
+        let leaf = |cwd: &str| Shape::Leaf(SPane { cwd: cwd.into(), argv: vec![], claude: false, resume: None, outer: Vec::new(), name: None, session: None, previous: None });
         Snapshot {
             saved_at: 7,
             recent: 0,

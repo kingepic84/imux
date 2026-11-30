@@ -18,6 +18,8 @@ pub struct PaneSpec {
     pub run: Option<String>,
     /// The agent name the pane had, given to the first record it gets.
     pub name: Option<String>,
+    /// The session name the pane had and the one before it, given the same way.
+    pub session: (Option<String>, Option<String>),
 }
 
 /// A window to build: the single description used by restore (and later by `worktree`).
@@ -124,7 +126,7 @@ fn missing_dir(saved: &str) -> Option<(String, String)> {
 }
 
 pub fn spec_of(w: &SWindow, rules: &Rules) -> WindowSpec {
-    let tree = w.tree.clone().map(&mut |p: SPane| PaneSpec { run: run_command(&p, rules), name: p.name.clone(), cwd: p.cwd });
+    let tree = w.tree.clone().map(&mut |p: SPane| PaneSpec { run: run_command(&p, rules), name: p.name.clone(), session: (p.session, p.previous), cwd: p.cwd });
     // The links of spawned panes are read by `relink_spawned`, and are no window values.
     let meta = w.meta.iter().filter(|(k, _)| k != super::capture::SPAWN_KEY).cloned().collect();
     WindowSpec { name: w.name.clone(), auto_rename: w.auto_rename, tree, active_leaf: w.active_leaf, meta }
@@ -168,6 +170,9 @@ impl Server {
                     }
                     if let Some(name) = p.name.clone().filter(|n| crate::session::agent::valid_name(n)) {
                         self.pending_names.insert(id, name);
+                    }
+                    if p.session != (None, None) {
+                        self.session_names.entry(id).or_default().saved = Some(p.session.clone());
                     }
                     if let Some(cmd) = &p.run {
                         let text = format!("{cmd}\r").into_bytes();
@@ -381,7 +386,7 @@ mod tests {
     }
 
     fn pane(argv: &[&str], claude: bool) -> SPane {
-        SPane { cwd: "/".into(), argv: argv.iter().map(|s| s.to_string()).collect(), claude, resume: None, outer: Vec::new(), name: None }
+        SPane { cwd: "/".into(), argv: argv.iter().map(|s| s.to_string()).collect(), claude, resume: None, outer: Vec::new(), name: None, session: None, previous: None }
     }
 
     #[test]

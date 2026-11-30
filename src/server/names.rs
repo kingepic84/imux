@@ -9,13 +9,39 @@
 //!
 //! A restored pane has no record until its program reports again, so the name waits in
 //! `Server.pending_names` and is given to the first record the pane gets, if nobody holds it then.
+//!
+//! The session name (`AgentRecord::session`) is the program's own. Claude Code puts it in the
+//! terminal title, so imux takes it from there, from a title that the program in front of the pane
+//! set while it is the one reporting as Claude Code; a shell's title is never taken for it. A title
+//! often comes before the first report, and waits for it. It is data like any title.
+
+use std::os::fd::AsFd;
 
 use super::Server;
 use super::remote::Place;
 use crate::errcode::tag;
 use crate::log;
-use crate::session::agent;
 use crate::session::layout::PaneId;
+use crate::session::{Pane, agent, chrome};
+
+/// The most characters of a title kept while it waits for a report.
+const MAX_WAITING_TITLE: usize = 512;
+
+/// What is known about a pane's session name beyond its record.
+#[derive(Debug, Default)]
+pub struct SessionName {
+    /// The name and the one before it that a restored pane had, until it gets a record.
+    pub saved: Option<(Option<String>, Option<String>)>,
+    /// A title waiting for a report, and the process that was in front when it was set.
+    title: Option<(i32, String)>,
+    /// The process that was in front when the pane last reported: its titles name the session.
+    owner: Option<i32>,
+}
+
+/// The process in front of a pane.
+fn front(pane: &Pane) -> i32 {
+    crate::tty::proc::foreground_pid(pane.pty.master.as_fd()).unwrap_or(pane.pty.child.as_raw())
+}
 
 impl Server {
     /// The pane whose agent has this name.
@@ -81,6 +107,7 @@ impl Server {
         let pane = self.sessions[place.si].windows[place.wi].panes.get_mut(&id).ok_or_else(|| tag("not_found", &format!("no pane {id}")))?;
         let record = pane.agent.as_mut().ok_or_else(|| tag("agent_not_running", &format!("pane {id} has no agent record to give a session name")))?;
         let changed = agent::set_session(record, text);
+        record.session_said = record.session.is_some();
         let now = record.session.clone();
         if changed {
             self.dirty = true;
@@ -118,6 +145,54 @@ impl Server {
         }
     }
 
+    /// A pane's program set its terminal title. When it names a Claude Code session, it is the
+    /// session name of the record if the program that reports is the one that set it, else it waits
+    /// for that program's report. A later title takes the waiting one's place, also one that names
+    /// nothing (Claude Code's own name, shown while a session has none): what was there before it
+    /// is no longer the title.
+    pub(super) fn pane_title(&mut self, id: PaneId, title: &str) {
+        let name = chrome::session_title(title);
+        let Some(place) = self.place_of_pane(id) else { return };
+        let Some(pane) = self.sessions[place.si].windows[place.wi].panes.get_mut(&id) else { return };
+        let now = front(pane);
+        let known = self.session_names.entry(id).or_default();
+        match pane.agent.as_mut() {
+            Some(record) if chrome::is_claude(record.app.as_deref()) && known.owner == Some(now) => {
+                if let Some(name) = name
+                    && agent::title_session(record, name)
+                {
+                    self.dirty = true;
+                    log::info(&format!("agent session: pane {id} is called {:?}", record.session.as_deref().unwrap_or("")));
+                }
+            }
+            _ => known.title = name.map(|n| (now, n.chars().take(MAX_WAITING_TITLE).collect())),
+        }
+    }
+
+    /// A pane has just reported: give its record the session names the pane had before a restore,
+    /// and the one in the title that the reporting program set before it reported.
+    pub(super) fn adopt_session(&mut self, id: PaneId) {
+        let Some(place) = self.place_of_pane(id) else { return };
+        let Some(pane) = self.sessions[place.si].windows[place.wi].panes.get_mut(&id) else { return };
+        let now = front(pane);
+        let Some(record) = pane.agent.as_mut() else { return };
+        let known = self.session_names.entry(id).or_default();
+        if let Some((name, before)) = known.saved.take()
+            && record.session.is_none()
+        {
+            agent::restore_session(record, name.as_deref(), before.as_deref());
+            self.dirty = true;
+        }
+        if chrome::is_claude(record.app.as_deref()) {
+            known.owner = Some(now);
+            if let Some((_, name)) = known.title.take_if(|(by, _)| *by == now)
+                && agent::title_session(record, &name)
+            {
+                self.dirty = true;
+            }
+        }
+    }
+
     /// The program that `agent start` typed into a pane is over (or its name was changed by hand):
     /// stop giving the waiting name to the pane's records.
     pub(super) fn forget_start_name(&mut self, id: PaneId) {
@@ -128,11 +203,11 @@ impl Server {
 
     /// Forget the waiting names of panes that are gone.
     pub(super) fn prune_pending_names(&mut self) {
-        if self.pending_names.is_empty() {
-            return;
+        let gone: Vec<PaneId> = self.pending_names.keys().chain(self.session_names.keys()).copied().filter(|id| self.place_of_pane(*id).is_none()).collect();
+        for id in gone {
+            self.pending_names.remove(&id);
+            self.started_names.remove(&id);
+            self.session_names.remove(&id);
         }
-        let live: Vec<PaneId> = self.pending_names.keys().copied().filter(|id| self.place_of_pane(*id).is_some()).collect();
-        self.pending_names.retain(|id, _| live.contains(id));
-        self.started_names.retain(|id| live.contains(id));
     }
 }

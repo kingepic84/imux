@@ -377,6 +377,9 @@ struct Server {
     start_waiters: Vec<agentstart::StartWaiter>,
     /// Agent names of restored panes, until their program reports again (`names.rs`).
     pending_names: HashMap<PaneId, String>,
+    /// The session names of panes beyond their records: saved ones and titles that wait for a
+    /// report (`names.rs`).
+    session_names: HashMap<PaneId, names::SessionName>,
     /// Panes whose waiting name came from `agent start`: the name goes to every record the pane
     /// gets until the started program ends, so a program that clears or replaces its record while
     /// it starts up (behind a dialog, say) does not lose it (`names.rs`).
@@ -517,6 +520,7 @@ pub fn run() -> io::Result<()> {
         output_touched: HashSet::new(),
         start_waiters: Vec::new(),
         pending_names: HashMap::new(),
+        session_names: HashMap::new(),
         started_names: HashSet::new(),
         channels: channels::Channels::default(),
         pipes: pipes::Pipes::default(),
@@ -2229,6 +2233,8 @@ impl Server {
             log::warn(&format!("pane {id}: write reply to pty: {e}"));
         }
         let mut belled = false;
+        // the last title since a report: looked at once, however many a program prints
+        let mut title: Option<String> = None;
         for event in events {
             let bytes = match event {
                 // One bell per read turn, however many a program printed (security review P-12).
@@ -2244,11 +2250,20 @@ impl Server {
                     self.pane_clipboard(id, &target, &data);
                     continue;
                 }
-                Event::Title(_) | Event::Cwd(_) => continue,
+                Event::Title(text) => {
+                    title = Some(text);
+                    continue;
+                }
+                Event::Cwd(_) => continue,
                 Event::Agent(report) => {
+                    // a title printed before the report is looked at before it
+                    if let Some(title) = title.take() {
+                        self.pane_title(id, &title);
+                    }
                     if self.pane_mut(id).is_some_and(|p| agent::apply(&mut p.agent, report, Instant::now())) {
                         self.dirty = true;
                         self.adopt_pending_name(id);
+                        self.adopt_session(id);
                     }
                     continue;
                 }
@@ -2262,6 +2277,9 @@ impl Server {
                 }
             };
             self.broadcast(&ServerMsg::Output(bytes));
+        }
+        if let Some(title) = title {
+            self.pane_title(id, &title);
         }
     }
 

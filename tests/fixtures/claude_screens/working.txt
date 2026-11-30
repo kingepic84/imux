@@ -1,0 +1,30 @@
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 · Claude Pro
+ ▝▝   ▝▝   ~/work
+
+
+❯ Reply with a short markdown bullet list of three fruits, then the word PONG on its own line.
+
+● - Apple
+  - Banana
+  - Cherry
+
+  PONG
+
+✻ Sautéed for 0s · done 5:34 PM
+
+❯ /rename shots-name
+  ⎿  Session renamed to: shots-name
+
+❯ this text is typed but not sent
+  /reWrite the numbers from 1 to 120, one per line.
+
+· Topsy-turvying…
+  ⎿  Tip: Get notified on your phone when long tasks finish · turn on push notifications in /config
+
+───────────────────────────────────────────────────────────────────────────────────────────────── shots-name ─
+❯
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  user@host:/work | 5h ████░░░░░░ 35% | 7d ██░░░░░…
+  ⏸ manual mode on · esc to interrupt
+                                                                                ctrl+y to paste deleted text

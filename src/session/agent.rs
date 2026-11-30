@@ -47,6 +47,9 @@ pub struct AgentRecord {
     /// The session name before the last change. Setting the name that is already there changes
     /// nothing, so this is never the same name as `session`.
     pub previous_session: Option<String>,
+    /// The session name was said with `imux agent session`: terminal titles no longer change it.
+    /// The hook says it only when the titles do not carry it.
+    pub session_said: bool,
 }
 
 /// The most characters of a session name.
@@ -66,6 +69,14 @@ pub fn set_session(record: &mut AgentRecord, text: &str) -> bool {
     }
     record.session = new;
     true
+}
+
+/// Give the record the session name and the one before it that its pane had before a restore,
+/// cleaned and cut like any session name.
+pub fn restore_session(record: &mut AgentRecord, name: Option<&str>, before: Option<&str>) {
+    let cleaned = |text: &str| Some(crate::sanitize::clean(text).chars().take(MAX_SESSION).collect::<String>().trim().to_string()).filter(|s| !s.is_empty());
+    record.session = name.and_then(cleaned);
+    record.previous_session = before.and_then(cleaned).filter(|b| Some(b) != record.session.as_ref());
 }
 
 /// The most characters of an agent's name.
@@ -146,6 +157,7 @@ fn put(slot: &mut Option<AgentRecord>, report: Report, source: &str, now: Instan
     let kept_name = slot.as_ref().filter(|old| old.app == report.app).and_then(|old| old.name.clone());
     let (kept_session, kept_previous) =
         slot.as_ref().filter(|old| old.app == report.app).map_or((None, None), |old| (old.session.clone(), old.previous_session.clone()));
+    let kept_said = slot.as_ref().is_some_and(|old| old.app == report.app && old.session_said);
     let (before, since, seen_by, seqs, kept) = match slot.take() {
         Some(old) if old.state == report.state => (old.before, old.since, old.seen_by, old.seqs, old.resume),
         Some(old) => (Some(old.state), now, HashSet::new(), old.seqs, old.resume),
@@ -167,8 +179,15 @@ fn put(slot: &mut Option<AgentRecord>, report: Report, source: &str, now: Instan
         name: kept_name,
         session: kept_session,
         previous_session: kept_previous,
+        session_said: kept_said,
     });
     true
+}
+
+/// The session name a terminal title gives: taken unless the name was said (`session_said`).
+/// Returns whether it changed.
+pub fn title_session(record: &mut AgentRecord, text: &str) -> bool {
+    !record.session_said && set_session(record, text)
 }
 
 /// What a report over the socket did.

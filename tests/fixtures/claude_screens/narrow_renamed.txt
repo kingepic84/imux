@@ -1,0 +1,30 @@
+ ▐▛███▛█   Claude Code v2.1.333
+▝▜██████▀  Haiku 5.5 · Claude Pro
+ ▝▝   ▝▝   ~/…/work
+
+
+❯ Reply with a sentence of about thirty words
+  about rivers, then PONG on its own line.
+
+● Rivers carve valleys through stone over
+  millennia, carrying water, sediment, and
+  nutrients from mountains to the sea while
+  sustaining wildlife, farms, and cities along
+  their winding courses for countless
+  generations.
+
+  PONG
+
+✻ Crunched for 2s · done 5:35 PM
+
+❯ /rename
+a-very-long-session-name-for-the-rule
+  ⎿  Session renamed to:
+     a-very-long-session-name-for-the-rule
+
+────── a-very-long-session-name-for-the-rule ─
+❯
+──────────────────────────────────────────────
+  user@host:/work
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← …
+                          ◐ medium · /effort

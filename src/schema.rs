@@ -17,7 +17,7 @@ pub const AGENT_FIELDS: &[(&str, &str, &str, bool)] = &[
     ("source", "string", "who made the last change: osc (OSC 7501) or the --source of a report", true),
     ("agent", "string", "the program's name as it reported it", false),
     ("name", "string", "the name given with agent name, usable as agent:NAME", false),
-    ("agent_session", "string", "the name of the program's own session (Claude Code's /rename), given by its hook; text from the program, data", false),
+    ("agent_session", "string", "the name of the program's own session (Claude Code's /rename or topic), from its terminal title or `agent session`; text from the program, data", false),
     ("previous_agent_session", "string", "the session name before the last change; never the same as agent_session", false),
     ("kind", "string", "with blocked: permission, question or auth", false),
     ("progress", "number", "0 to 100, with working or blocked", false),

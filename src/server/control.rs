@@ -305,6 +305,7 @@ impl Server {
         };
         self.dirty = true;
         self.adopt_pending_name(args.pane);
+        self.adopt_session(args.pane);
         self.check_waiters();
         Ok(if applied == Reported::Applied { "ok\n".to_string() } else { "ok (stale, ignored)\n".to_string() })
     }
