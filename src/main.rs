@@ -352,7 +352,7 @@ fn run(args: &[String]) -> Result<i32, Failure> {
         Some(("plugin", m)) => Ok(plugin_cli(&cli::plugin_words(m))?),
         Some(("skill", m)) => match (m.subcommand_name(), imux::skill::install_path()) {
             (Some("path"), Some(path)) => print_to_stdout(&format!("{}\n", path.display())),
-            (Some("path"), None) => Err(Failure::Io(std::io::Error::other("HOME is not set"))),
+            (Some("path"), None) => Err(Failure::Io(std::io::Error::other("HOME is not set (or set CLAUDE_CONFIG_DIR)"))),
             _ => print_to_stdout(imux::skill::TEXT),
         },
         Some(("setup", m)) => {
@@ -374,14 +374,14 @@ fn run(args: &[String]) -> Result<i32, Failure> {
             if !m.get_flag("no-skill") {
                 plan.skill = m.get_one::<String>("skill-path").map(std::path::PathBuf::from).or_else(imux::skill::install_path);
                 if plan.skill.is_none() {
-                    return Err(Failure::Io(std::io::Error::other("HOME is not set (or give --skill-path)")));
+                    return Err(Failure::Io(std::io::Error::other("HOME is not set (or give --skill-path, or set CLAUDE_CONFIG_DIR)")));
                 }
             }
             // The hook is part of the Claude Code setup with the skill: `--no-skill` leaves both alone.
             if !m.get_flag("no-claude-hooks") && !m.get_flag("no-skill") {
-                let dir = m.get_one::<String>("claude-dir").map(std::path::PathBuf::from).or_else(|| home.as_deref().filter(|h| !h.is_empty()).map(|h| std::path::Path::new(h).join(".claude")));
+                let dir = m.get_one::<String>("claude-dir").map(std::path::PathBuf::from).or_else(imux::setup::claude_dir);
                 let Some(dir) = dir else {
-                    return Err(Failure::Io(std::io::Error::other("HOME is not set (or give --claude-dir)")));
+                    return Err(Failure::Io(std::io::Error::other("HOME is not set (or give --claude-dir, or set CLAUDE_CONFIG_DIR)")));
                 };
                 plan.claude = Some(imux::setup::ClaudeHooks { dir, home: home.clone().filter(|h| !h.is_empty()).map(std::path::PathBuf::from) });
             }

@@ -24,12 +24,31 @@ pub const CLAUDE_HOOK: &str = include_str!("../examples/claude-hook.sh");
 /// What the hook script is called in Claude Code's directory.
 pub const CLAUDE_HOOK_NAME: &str = "imux-claude-hook.sh";
 
-/// Claude Code's directory (`~/.claude`), where the hook script and `settings.json` go, and the
+/// Claude Code's directory (`~/.claude`, or the one `CLAUDE_CONFIG_DIR` names), where the hook script and `settings.json` go, and the
 /// home directory (to write paths as `~/...` in the settings).
 #[derive(Debug, Clone)]
 pub struct ClaudeHooks {
     pub dir: PathBuf,
     pub home: Option<PathBuf>,
+}
+
+/// Where Claude Code keeps its files (the skill, the hook script, `settings.json`): the directory
+/// `CLAUDE_CONFIG_DIR` names when it is set, else `~/.claude`. Claude Code itself reads everything
+/// from there, so imux puts its files there too. An empty value counts as not set, and a relative
+/// one is taken from the current directory, so that a path written into `settings.json` (which
+/// Claude Code runs from anywhere) is a whole one. `None` when there is neither the variable nor a
+/// home directory.
+pub fn claude_dir_from(config_dir: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>, cwd: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = config_dir.filter(|d| !d.is_empty()) {
+        let dir = PathBuf::from(dir);
+        return if dir.is_absolute() { Some(dir) } else { cwd.map(|c| c.join(dir)) };
+    }
+    home.filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".claude"))
+}
+
+/// [`claude_dir_from`] for this process: its environment and current directory.
+pub fn claude_dir() -> Option<PathBuf> {
+    claude_dir_from(std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(), std::env::var_os("HOME").as_deref(), std::env::current_dir().ok().as_deref())
 }
 
 /// The shells `imux init` can print a line for.
@@ -898,6 +917,40 @@ mod tests {
         assert!(doctor_line(&env("/bin/sh"), Some(&state)).1.contains("no line for your shell"));
         mark_done(&state);
         assert_eq!(doctor_line(&env("/bin/zsh"), Some(&state)).1, "imux setup has been run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_dir_is_claude_config_dir_when_set_else_home_dot_claude() {
+        use std::ffi::OsStr;
+        let home = Some(OsStr::new("/home/me"));
+        let cwd = Some(Path::new("/work"));
+        assert_eq!(claude_dir_from(None, home, cwd), Some(PathBuf::from("/home/me/.claude")), "not set: ~/.claude");
+        assert_eq!(claude_dir_from(Some(OsStr::new("/srv/claude")), home, cwd), Some(PathBuf::from("/srv/claude")), "set: that directory");
+        assert_eq!(claude_dir_from(Some(OsStr::new("")), home, cwd), Some(PathBuf::from("/home/me/.claude")), "empty counts as not set");
+        assert_eq!(claude_dir_from(Some(OsStr::new("cfg/claude")), home, cwd), Some(PathBuf::from("/work/cfg/claude")), "relative: from the current directory, so settings.json holds a whole path");
+        assert_eq!(claude_dir_from(Some(OsStr::new("/srv/claude")), None, cwd), Some(PathBuf::from("/srv/claude")), "no home needed when it is set");
+        assert_eq!(claude_dir_from(None, None, cwd), None);
+        assert_eq!(claude_dir_from(None, Some(OsStr::new("")), cwd), None);
+    }
+
+    #[test]
+    fn the_hook_in_a_claude_config_dir_is_found_by_its_whole_path_or_under_home() {
+        let dir = scratch("cfgdir");
+        // outside the home directory (and with a space in the name): the whole path, quoted
+        let outside = dir.join("elsewhere/claude config");
+        let plan = Plan { claude: Some(ClaudeHooks { dir: outside.clone(), home: Some(dir.join("home")) }), ..Plan::default() };
+        run(&plan).unwrap();
+        assert!(outside.join(CLAUDE_HOOK_NAME).exists());
+        let settings = std::fs::read_to_string(outside.join("settings.json")).unwrap();
+        assert!(settings.contains(&format!("sh \\\"{}/imux-claude-hook.sh\\\" session", outside.display())), "{settings}");
+        // under the home directory: written with ~, like the default
+        let under = dir.join("home/cfg/claude");
+        let plan = Plan { claude: Some(ClaudeHooks { dir: under.clone(), home: Some(dir.join("home")) }), ..Plan::default() };
+        run(&plan).unwrap();
+        let settings = std::fs::read_to_string(under.join("settings.json")).unwrap();
+        assert!(settings.contains("sh ~/cfg/claude/imux-claude-hook.sh session") && settings.contains("sh ~/cfg/claude/imux-claude-hook.sh resume"), "{settings}");
+        assert!(!dir.join("home/.claude").exists(), "~/.claude is not touched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

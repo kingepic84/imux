@@ -8,9 +8,15 @@ use std::path::PathBuf;
 /// The skill file, as shipped.
 pub const TEXT: &str = include_str!("../skills/imux/SKILL.md");
 
-/// Where an agent looks for it.
+/// Where an agent looks for it: under Claude Code's directory (`~/.claude`, or the one
+/// `CLAUDE_CONFIG_DIR` names, see `setup::claude_dir`).
 pub fn install_path() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".claude/skills/imux/SKILL.md"))
+    crate::setup::claude_dir().map(|d| path_in(&d))
+}
+
+/// The skill's place under a Claude Code directory.
+pub fn path_in(claude_dir: &std::path::Path) -> PathBuf {
+    claude_dir.join("skills/imux/SKILL.md")
 }
 
 /// How the installed file compares with this imux's copy.
@@ -100,6 +106,12 @@ mod tests {
         for sub in cmd.get_subcommands() {
             long_flags(sub, out);
         }
+    }
+
+    #[test]
+    fn the_skill_goes_under_claude_codes_directory() {
+        assert_eq!(path_in(std::path::Path::new("/srv/claude")), PathBuf::from("/srv/claude/skills/imux/SKILL.md"));
+        assert_eq!(path_in(std::path::Path::new("/home/me/.claude")), PathBuf::from("/home/me/.claude/skills/imux/SKILL.md"));
     }
 
     #[test]

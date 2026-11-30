@@ -63,6 +63,10 @@ impl Env {
         // The reminder that `imux setup` has not been run is a box that takes the keys of a client:
         // off for every test (q_setuphint turns it on), whatever shell and home the machine has.
         e.set("IMUX_NO_SETUP_HINT", "1");
+        // Where `imux setup` puts the skill and the hook follows CLAUDE_CONFIG_DIR: the tests that
+        // look in ~/.claude must not pick up the one the machine they run on has (q_claudeconfigdir
+        // sets it).
+        e.removed.push("CLAUDE_CONFIG_DIR".to_string());
         // the tests were written for a terminal with 24-bit color (set here for every test)
         e.set("COLORTERM", "truecolor");
         e.set("BIN", BIN);

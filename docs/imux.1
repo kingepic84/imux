@@ -1118,7 +1118,11 @@ It covers how to open a sibling pane without taking the focus, run a command, st
 another agent, read a pane and wait, and what never to do.
 The copy is built into this imux, so it matches the commands it has.
 .B imux skill path
-prints the default place for it, under the home directory.
+prints the default place for it: under Claude Code's directory, which is
+.I ~/.claude
+or the directory the environment variable
+.B CLAUDE_CONFIG_DIR
+names (Claude Code reads its skills and settings from there).
 .B imux setup
 installs it there; or install it yourself, with
 .B imux skill > FILE
@@ -1149,10 +1153,14 @@ to install one anyway. The skill goes to
 .B imux skill path
 prints).
 The hook is a script,
-.IR ~/.claude/imux\-claude\-hook.sh ,
-which Claude Code runs at the start of a session and on every prompt (a
-.B ~/.claude/settings.json
-that calls it is written when there is none).
+.IR imux\-claude\-hook.sh ,
+in Claude Code's directory
+.RI ( ~/.claude ,
+or the directory that
+.B CLAUDE_CONFIG_DIR
+names when it is set), which Claude Code runs at the start of a session and on every prompt (a
+.I settings.json
+there that calls it is written when there is none).
 It tells imux the name of the Claude Code session in the pane
 .RB ( agent\ session ),
 so the agent panel shows it and an agent can read it (the name an agent was given with
@@ -1177,8 +1185,11 @@ A file that is not strict JSON (a comment, a trailing comma), or whose
 is not what Claude Code expects, is left alone, and setup says why and prints the entries to add
 yourself.
 .B \-\-claude\-dir
-names another directory than
+names the directory (default:
+.B CLAUDE_CONFIG_DIR
+when it is set and not empty, else
 .IR ~/.claude ;
+a relative one is taken from the current directory);
 .B \-\-no\-claude\-hooks
 leaves the hook out, and
 .B \-\-no\-skill
@@ -5764,6 +5775,18 @@ and
 .B IMUX_SOCKET_NAME
 The name of the server to use (see
 .BR SYNOPSIS ).
+.TP
+.B CLAUDE_CONFIG_DIR
+The directory Claude Code reads its settings and skills from, when it is not
+.IR ~/.claude .
+.B imux setup
+puts the agent skill, the hook script and
+.I settings.json
+there, and
+.B imux skill path
+prints the skill's place under it.
+.B imux setup \-\-claude\-dir
+overrides it.
 .TP
 .B IMUX_NO_SETUP_HINT
 Set to anything but empty or 0 to turn off the reminder that
