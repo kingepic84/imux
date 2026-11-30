@@ -1152,16 +1152,41 @@ to install one anyway. The skill goes to
 (default: the place
 .B imux skill path
 prints).
-The hook is a script,
-.IR imux\-claude\-hook.sh ,
-in Claude Code's directory
-.RI ( ~/.claude ,
-or the directory that
-.B CLAUDE_CONFIG_DIR
-names when it is set), which Claude Code runs at the start of a session and on every prompt (a
-.I settings.json
-there that calls it is written when there is none).
-It tells imux the name of the Claude Code session in the pane
+The Claude Code plugin,
+.BR imux@imux ,
+goes to
+.I $XDG_DATA_HOME/imux/claude\-plugin
+(else
+.IR ~/.local/share/imux/claude\-plugin ),
+and
+.B setup
+has Claude Code register it, with
+.B "claude plugin marketplace add"
+and that directory, then
+.BR "claude plugin install imux@imux" ,
+which also turns it on again if you had turned it off.
+Claude Code reads the plugin from that directory, so a later
+.B setup
+brings it up to date for the sessions started after it
+.RB ( /reload\-plugins
+in a running one).
+When
+.B claude
+is not on
+.BR PATH ,
+or refuses,
+.B setup
+prints the two commands for you to run.
+.B setup
+writes no permission rule: Claude Code asks about the plugin's tools as it does about a command.
+The plugin has Claude Code start
+.B imux mcp
+(found on
+.BR PATH )
+in its sessions, so that an agent can use imux through tools (see
+.BR "Tools for Claude Code" ),
+and run a hook, a script that is part of the plugin, at the start of a session and on every prompt.
+The hook tells imux the name of the Claude Code session in the pane
 .RB ( agent\ session ),
 so the agent panel shows it and an agent can read it (the name an agent was given with
 .B agent name
@@ -1170,30 +1195,39 @@ back
 .RB ( "claude \-\-resume" " and the session's id, see " "AGENT STATUS" ),
 so a restored pane continues its own conversation and not the latest one of the directory.
 It prints nothing, always succeeds, and does nothing outside imux.
-An existing
+Earlier versions of imux put the hook into
 .I settings.json
-gets the hook added to the lists of the two events and nothing else changed: your other settings and
-hooks stay as you wrote them, byte for byte, and the hooks of imux's own from before
-(the ones that run
+in Claude Code's directory, with the script beside it.
+Once the plugin is registered,
+.B setup
+takes those entries out (the ones that name
+.I imux\-claude\-hook.sh
+with
+.B ~
+or by its whole path there, and older ones that run
 .B imux agent name
-or report a resume command by themselves) are taken out.
-The file as it was is kept once as
+or report a resume command by themselves) and changes nothing else: your other settings and hooks
+stay as they are. The file as it was is kept once as
 .IR settings.json.imux\-backup ,
-and a second run changes nothing.
-A file that is not strict JSON (a comment, a trailing comma), or whose
-.B hooks
-is not what Claude Code expects, is left alone, and setup says why and prints the entries to add
-yourself.
+the old script is removed when no settings file there names it any more, and a second run changes
+nothing.
+Entries that name the script in some other way are yours and stay.
+A
+.I settings.json
+that is not strict JSON (a comment, a trailing comma) or is a symlink is left alone, and
+.B setup
+says so.
 .B \-\-claude\-dir
-names the directory (default:
+names Claude Code's directory, where the plugin is registered and the old entries are looked for
+(default:
 .B CLAUDE_CONFIG_DIR
 when it is set and not empty, else
 .IR ~/.claude ;
 a relative one is taken from the current directory);
 .B \-\-no\-claude\-hooks
-leaves the hook out, and
+leaves the hook out of the plugin and leaves the hooks you have as they are, and
 .B \-\-no\-skill
-leaves out the skill and the hook.
+leaves out the skill and the plugin.
 The shell line is
 .B eval "$(imux init zsh)"
 (or
@@ -3414,6 +3448,41 @@ and
 a plugin needs
 .B read\-panes
 for the second.
+.SS "Tools for Claude Code"
+.B imux mcp
+is a Model Context Protocol server on the standard input and output.
+Claude Code starts it by itself, from the plugin that
+.B imux setup
+installs (see there); it is not a command to type, and
+.B "imux \-\-help"
+does not list it.
+Its tools are
+.BR list ,
+.BR read ,
+.BR open ,
+.BR run ,
+.BR wait_output ,
+.BR close ,
+.BR start_agent ,
+.BR prompt_agent ,
+.B wait_agent
+and
+.BR name_agent ,
+which Claude Code names
+.B mcp__plugin_imux_imux__
+followed by the name, as its permission rules do.
+Each runs this imux's own command line as a program in the pane, without a shell, so a tool may do
+what the same command typed there may, and no more:
+.BR command\-from\-panes ,
+.B agent\-control
+and the other limits apply, and a refusal carries the same error code.
+.B open
+never moves the focus, a command and a prompt are passed on the standard input and so are never
+read as flags, and what a pane shows is returned without control characters.
+It is data from the program in the pane, as everywhere.
+Outside a pane (without
+.BR IMUX_ENV )
+the server offers no tools.
 .SH AGENT PANEL
 .B agent\-panel
 (bound to
@@ -5780,9 +5849,7 @@ The name of the server to use (see
 The directory Claude Code reads its settings and skills from, when it is not
 .IR ~/.claude .
 .B imux setup
-puts the agent skill, the hook script and
-.I settings.json
-there, and
+puts the agent skill there and registers the plugin there, and
 .B imux skill path
 prints the skill's place under it.
 .B imux setup \-\-claude\-dir

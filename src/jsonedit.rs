@@ -305,18 +305,6 @@ pub fn apply(text: &str, splice: &Splice) -> String {
     out
 }
 
-/// The white space the line that holds byte `at` starts with.
-pub fn indent_at(text: &str, at: usize) -> String {
-    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
-}
-
-/// The text a person's file already uses for one more level of nesting: a tab when the file indents
-/// with tabs, else two spaces.
-fn step_of(text: &str) -> &'static str {
-    if text.lines().any(|l| l.starts_with('\t')) { "\t" } else { "  " }
-}
-
 /// The splice that removes element `index` of the array or the member `index` of the object that
 /// holds `spans` (the byte ranges of its elements), with the comma that belongs to it.
 pub fn remove_element(spans: &[(usize, usize)], index: usize) -> Splice {
@@ -330,50 +318,6 @@ pub fn remove_element(spans: &[(usize, usize)], index: usize) -> Splice {
     } else {
         Splice { from: start, to: end, with: String::new() }
     }
-}
-
-/// The splice that adds `item` (already written out, its first line not indented) as the last element
-/// of the array or the last member of the object `container` (given its byte range and the byte
-/// ranges of what it holds now).
-pub fn append_element(text: &str, container: (usize, usize), spans: &[(usize, usize)], item: &str) -> Splice {
-    let base = indent_at(text, container.0);
-    let step = step_of(text);
-    match spans.last() {
-        Some(&(_, last_end)) => {
-            let multiline = text[container.0..spans[0].0].contains('\n');
-            if multiline {
-                let child = indent_at(text, spans[0].0);
-                let child = if child.is_empty() { format!("{base}{step}") } else { child };
-                Splice { from: last_end, to: last_end, with: format!(",\n{child}{}", reindent(item, &child)) }
-            } else {
-                Splice { from: last_end, to: last_end, with: format!(", {}", compact(item)) }
-            }
-        }
-        _ => {
-            // nothing in it yet: the inside is replaced by the item on a line of its own
-            let child = format!("{base}{step}");
-            Splice { from: container.0 + 1, to: container.1 - 1, with: format!("\n{child}{}\n{base}", reindent(item, &child)) }
-        }
-    }
-}
-
-/// `item` written on several lines relative to column 0, moved to `indent`.
-fn reindent(item: &str, indent: &str) -> String {
-    let mut lines = item.lines();
-    let mut out = lines.next().unwrap_or("").to_string();
-    for line in lines {
-        out.push('\n');
-        if !line.is_empty() {
-            out.push_str(indent);
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-/// `item` on one line, for an array that is written on one line.
-fn compact(item: &str) -> String {
-    item.lines().map(str::trim).collect::<Vec<_>>().join(" ")
 }
 
 pub fn spans_of_items(items: &[Node]) -> Vec<(usize, usize)> {
@@ -407,87 +351,30 @@ pub fn spans_of_members(text: &str, members: &[Member]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// What `merge_hooks` is asked to make true.
-pub struct Wanted<'a> {
-    /// The events (`SessionStart`) and, for each, the group to put in its list: written out in the
-    /// shape `{ "hooks": [ ... ] }`, the first line not indented.
-    pub events: &'a [(&'a str, String)],
-    /// Whether a group's text already is the one this is about (it names the script).
-    pub is_ours: &'a dyn Fn(&str) -> bool,
-    /// Whether one command is a hook of imux's own from before (to be taken out).
-    pub is_old: &'a dyn Fn(&str) -> bool,
-}
-
-/// What `merge_hooks` did.
+/// What `remove_hooks` did.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Merged {
+pub struct Removed {
     pub text: String,
-    /// The events a group was added to.
-    pub added: Vec<String>,
-    /// How many hooks of imux's own from before were taken out.
-    pub removed: usize,
+    /// How many hooks were taken out.
+    pub hooks: usize,
 }
 
-/// Make `text` (a Claude Code `settings.json`) call the hook for each wanted event: add the group
-/// where it is not, take out the old inline hooks of imux's own, and leave everything else as it was.
-/// An error says why the file could not be changed, and nothing is changed then.
-pub fn merge_hooks(text: &str, wanted: &Wanted) -> Result<Merged, String> {
-    let mut text = text.to_string();
-    let mut merged = Merged::default();
-    parse_root(&text)?;
-    // 1. the old hooks of imux's own, one at a time (each change is read back before the next)
+/// `text` (a Claude Code `settings.json`) without the hooks of `events` whose command `is_ours`
+/// says is imux's, every other byte as it was. A group left without a hook goes, an event left
+/// without a group goes, and so does `hooks` when no event is left: only what this emptied. An
+/// error says why the file could not be changed, and nothing is changed then.
+pub fn remove_hooks(text: &str, events: &[&str], is_ours: &dyn Fn(&str) -> bool) -> Result<Removed, String> {
+    let mut removed = Removed { text: text.to_string(), hooks: 0 };
+    parse_root(&removed.text)?;
+    // one at a time, each change read back before the next
     for _ in 0..200 {
-        let root = parse_root(&text)?;
-        let Some((splice, hooks)) = next_old_hook(&text, &root, wanted) else { break };
-        text = apply(&text, &splice);
-        merged.removed += hooks;
+        let root = parse_root(&removed.text).map_err(|e| format!("the result would not read back ({e})"))?;
+        let Some((splice, hooks)) = next_hook(&removed.text, &root, events, is_ours) else { break };
+        removed.text = apply(&removed.text, &splice);
+        removed.hooks += hooks;
     }
-    // 2. the group for each event
-    for (event, group) in wanted.events {
-        let root = parse_root(&text)?;
-        let hooks = root.member("hooks");
-        let splice = match hooks {
-            None => {
-                let step = step_of(&text);
-                let object = format!("{{\n{step}{}\n}}", reindent(&member_text(event, group, step), step));
-                let (from, to) = (root.start, root.end);
-                let members = root.members().unwrap_or(&[]);
-                let spans = spans_of_members(&text, members);
-                Some(append_element(&text, (from, to), &spans, &format!("\"hooks\": {object}")))
-            }
-            Some(h) => {
-                let Some(members) = h.members() else { return Err("\"hooks\" is not an object".to_string()) };
-                match members.iter().find(|m| m.key == *event) {
-                    None => {
-                        let spans = spans_of_members(&text, members);
-                        Some(append_element(&text, (h.start, h.end), &spans, &member_text(event, group, step_of(&text))))
-                    }
-                    Some(m) => {
-                        let Some(items) = m.node.items() else { return Err(format!("\"{event}\" is not a list")) };
-                        if items.iter().any(|i| (wanted.is_ours)(&text[i.start..i.end])) {
-                            None
-                        } else {
-                            Some(append_element(&text, (m.node.start, m.node.end), &spans_of_items(items), group))
-                        }
-                    }
-                }
-            }
-        };
-        if let Some(splice) = splice {
-            text = apply(&text, &splice);
-            merged.added.push((*event).to_string());
-        }
-    }
-    // read the result back before anyone writes it
-    let again = parse_root(&text).map_err(|e| format!("the result would not read back ({e})"))?;
-    for (event, _) in wanted.events {
-        let has = again.member("hooks").and_then(|h| h.member(event)).and_then(Node::items).is_some_and(|items| items.iter().any(|i| (wanted.is_ours)(&text[i.start..i.end])));
-        if !has {
-            return Err(format!("the result would not hold the hook for {event}"));
-        }
-    }
-    merged.text = text;
-    Ok(merged)
+    parse_root(&removed.text).map_err(|e| format!("the result would not read back ({e})"))?;
+    Ok(removed)
 }
 
 fn parse_root(text: &str) -> Result<Node, String> {
@@ -498,34 +385,46 @@ fn parse_root(text: &str) -> Result<Node, String> {
     Ok(root)
 }
 
-/// `"event": [ group ]` as a member of an object that is written over several lines.
-fn member_text(event: &str, group: &str, step: &str) -> String {
-    format!("\"{event}\": [\n{step}{}\n]", reindent(group, step))
+/// The splice that takes member `index` out of `object`; its only member leaves `{}`.
+fn without_member(text: &str, object: &Node, index: usize) -> Splice {
+    match object.members() {
+        Some(members) if members.len() > 1 => remove_element(&spans_of_members(text, members), index),
+        _ => Splice { from: object.start, to: object.end, with: "{}".to_string() },
+    }
 }
 
-/// The splice that takes out the first hook of imux's own from before in the wanted events, if any, and
-/// how many hooks that is: the whole group when that is all it holds, else just the hook.
-fn next_old_hook(text: &str, root: &Node, wanted: &Wanted) -> Option<(Splice, usize)> {
+/// The splice that takes out the next hook of imux's in `events`, if any, and how many hooks that
+/// is: the one hook, or its group when the group holds nothing else, or the group's event when the
+/// event holds no other group.
+fn next_hook(text: &str, root: &Node, events: &[&str], is_ours: &dyn Fn(&str) -> bool) -> Option<(Splice, usize)> {
     let hooks = root.member("hooks")?;
-    for (event, _) in wanted.events {
-        let Some(items) = hooks.member(event).and_then(Node::items) else { continue };
-        for (gi, group) in items.iter().enumerate() {
-            if (wanted.is_ours)(&text[group.start..group.end]) {
-                continue;
-            }
+    let members = hooks.members()?;
+    for (at, event) in members.iter().enumerate() {
+        if !events.contains(&event.key.as_str()) {
+            continue;
+        }
+        let Some(groups) = event.node.items() else { continue };
+        for (gi, group) in groups.iter().enumerate() {
             let Some(commands) = group.member("hooks").and_then(Node::items) else { continue };
-            let old: Vec<usize> = commands
+            let ours: Vec<usize> = commands
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.member("command").and_then(Node::str).is_some_and(|s| (wanted.is_old)(s)))
+                .filter(|(_, c)| c.member("command").and_then(Node::str).is_some_and(is_ours))
                 .map(|(i, _)| i)
                 .collect();
-            let Some(&first) = old.first() else { continue };
-            return Some(if old.len() == commands.len() {
-                (remove_element(&spans_of_items(items), gi), old.len())
+            let Some(&first) = ours.first() else { continue };
+            if ours.len() < commands.len() {
+                return Some((remove_element(&spans_of_items(commands), first), 1));
+            }
+            let splice = if groups.len() > 1 {
+                remove_element(&spans_of_items(groups), gi)
+            } else if members.len() > 1 {
+                without_member(text, hooks, at)
             } else {
-                (remove_element(&spans_of_items(commands), first), 1)
-            });
+                let at = root.members()?.iter().position(|m| m.key == "hooks")?;
+                without_member(text, root, at)
+            };
+            return Some((splice, ours.len()));
         }
     }
     None
@@ -534,22 +433,24 @@ fn next_old_hook(text: &str, root: &Node, wanted: &Wanted) -> Option<(Splice, us
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::merge_claude_settings;
+    use crate::setup::{HOOK_EVENTS, is_imux_hook};
 
-    const REF: &str = "/home/me/.claude/imux-claude-hook.sh";
+    const SCRIPT: &str = "/home/me/.claude/imux-claude-hook.sh";
 
-    fn merged(text: &str) -> Merged {
-        merge_claude_settings(text, REF).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    fn without(text: &str) -> Result<Removed, String> {
+        remove_hooks(text, &HOOK_EVENTS, &|command| is_imux_hook(command, std::path::Path::new(SCRIPT)))
     }
 
-    /// A text that holds the hook for both events once, and reads back.
-    fn assert_has_hook(text: &str) {
-        let root = parse(text).unwrap_or_else(|e| panic!("does not read back: {e}\n{text}"));
-        for event in ["SessionStart", "UserPromptSubmit"] {
-            let items = root.member("hooks").and_then(|h| h.member(event)).and_then(Node::items).unwrap_or_else(|| panic!("no {event} list in\n{text}"));
-            let ours = items.iter().filter(|i| text[i.start..i.end].contains("imux-claude-hook.sh")).count();
-            assert_eq!(ours, 1, "{event} holds the hook {ours} times in\n{text}");
-        }
+    /// The settings with imux's hooks taken out, which reads back.
+    fn cleaned(text: &str) -> Removed {
+        let removed = without(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        parse(&removed.text).unwrap_or_else(|e| panic!("does not read back: {e}\n{}", removed.text));
+        removed
+    }
+
+    /// A hook entry that runs `command` (which needs no escaping).
+    fn entry(command: &str) -> String {
+        format!("{{ \"type\": \"command\", \"command\": \"{command}\" }}")
     }
 
     #[test]
@@ -578,121 +479,100 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_no_hooks_gets_them_and_keeps_every_other_setting_byte_for_byte() {
-        let text = "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] },\n  \"env\": {\"A\": \"1\"}\n}\n";
-        let m = merged(text);
-        assert_has_hook(&m.text);
-        assert_eq!(m.added, ["SessionStart", "UserPromptSubmit"]);
-        assert!(m.text.contains("\"permissions\": { \"allow\": [\"Bash(ls)\"] },\n  \"env\": {\"A\": \"1\"}"), "{}", m.text);
-        assert!(m.text.starts_with("{\n  \"permissions\""));
-        assert_eq!(merged("{}").added.len(), 2);
-    }
-
-    #[test]
-    fn hooks_of_the_person_are_kept_and_the_group_comes_after_them() {
-        let mine = "{ \"matcher\": \"Bash\", \"hooks\": [{ \"type\": \"command\", \"command\": \"echo mine\" }] }";
-        let text = format!("{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {mine}\n    ],\n    \"SessionStart\": [\n      {mine}\n    ]\n  }}\n}}\n");
-        let m = merged(&text);
-        assert_has_hook(&m.text);
-        assert_eq!(m.text.matches(mine).count(), 2, "both of the person's groups are as they were");
-        assert!(m.text.find(mine).unwrap() < m.text.find("imux-claude-hook.sh").unwrap());
-        assert_eq!(m.removed, 0);
-    }
-
-    #[test]
-    fn a_second_run_changes_nothing() {
-        for text in ["{}", "{\"hooks\":{}}", "{\n\t\"hooks\": {\n\t\t\"SessionStart\": []\n\t}\n}\n", "{\"a\":1}"] {
-            let once = merged(text);
-            let twice = merged(&once.text);
-            assert_eq!(twice.text, once.text, "{text}");
-            assert!(twice.added.is_empty() && twice.removed == 0);
+    fn a_file_without_hooks_of_imux_is_left_byte_for_byte() {
+        for text in ["{}", "{\"hooks\":{}}", "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] },\n  \"env\": {\"A\": \"1\"}\n}\n", "{\"hooks\":{\"SessionStart\":[],\"UserPromptSubmit\":[{\"hooks\":[]}]}}"] {
+            assert_eq!(cleaned(text), Removed { text: text.to_string(), hooks: 0 });
         }
     }
 
-    /// What imux 0.2.0 to 0.3.1 wrote: the script named as `sh ~/...`, which Claude Code does not
-    /// run properly, next to a hook of the person's own that also starts with `~/`.
+    #[test]
+    fn hooks_of_the_person_stay_when_the_one_of_imux_goes() {
+        let mine = "{ \"matcher\": \"Bash\", \"hooks\": [{ \"type\": \"command\", \"command\": \"echo mine\" }] }";
+        let ours = format!("{{ \"hooks\": [{}] }}", entry(&format!("sh {SCRIPT} session")));
+        let text = format!("{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {mine}\n    ],\n    \"SessionStart\": [\n      {mine},\n      {ours}\n    ]\n  }}\n}}\n");
+        let m = cleaned(&text);
+        assert_eq!(m.hooks, 1);
+        assert_eq!(m.text, format!("{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {mine}\n    ],\n    \"SessionStart\": [\n      {mine}\n    ]\n  }}\n}}\n"));
+        // imux's hooks on events it never used are not looked at
+        let elsewhere = format!("{{\"hooks\":{{\"Stop\":[{ours}]}}}}");
+        assert_eq!(cleaned(&elsewhere).text, elsewhere);
+    }
+
+    /// What imux 0.2.0 to 0.3.1 wrote: the script named as `sh ~/...`, next to a hook of the
+    /// person's own that also starts with `~/`.
     const TILDE_FILE: &str = "{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"SessionStart\": [\n      { \"hooks\": [\n        { \"type\": \"command\", \"command\": \"sh ~/bin/mine.sh start\" },\n        { \"type\": \"command\", \"command\": \"sh ~/.claude/imux-claude-hook.sh session\" },\n        { \"type\": \"command\", \"command\": \"sh ~/.claude/imux-claude-hook.sh resume\" }\n      ] }\n    ],\n    \"UserPromptSubmit\": [\n      { \"hooks\": [{ \"type\": \"command\", \"command\": \"sh ~/.claude/imux-claude-hook.sh session\" }] }\n    ]\n  }\n}\n";
 
     #[test]
-    fn entries_that_name_the_script_with_a_tilde_are_written_again_with_the_whole_path() {
-        let m = merged(TILDE_FILE);
-        assert!(!m.text.contains("sh ~/.claude/imux-claude-hook.sh"), "{}", m.text);
-        assert!(m.text.contains("sh /home/me/.claude/imux-claude-hook.sh session") && m.text.contains("sh /home/me/.claude/imux-claude-hook.sh resume"), "{}", m.text);
-        assert!(m.text.contains("\"command\": \"sh ~/bin/mine.sh start\""), "a hook of the person's own is kept, tilde and all: {}", m.text);
-        assert!(m.text.contains("\"model\": \"x\""), "{}", m.text);
-        assert_eq!(m.removed, 3, "the three entries with a tilde were taken out");
-        assert_eq!(m.added, ["SessionStart", "UserPromptSubmit"]);
-        assert_has_hook(&m.text);
-        assert_eq!(merged(&m.text).text, m.text, "a second run changes nothing");
+    fn a_second_run_changes_nothing() {
+        let once = cleaned(TILDE_FILE);
+        assert_eq!(cleaned(&once.text), Removed { text: once.text.clone(), hooks: 0 });
+    }
+
+    #[test]
+    fn entries_that_name_the_script_with_a_tilde_or_by_its_whole_path_are_taken_out() {
+        let whole = TILDE_FILE.replace("sh ~/.claude/", "sh /home/me/.claude/");
+        for text in [TILDE_FILE, whole.as_str()] {
+            let m = cleaned(text);
+            assert_eq!(m.hooks, 3, "{text}");
+            assert_eq!(m.text, "{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"SessionStart\": [\n      { \"hooks\": [\n        { \"type\": \"command\", \"command\": \"sh ~/bin/mine.sh start\" }\n      ] }\n    ]\n  }\n}\n", "the person's own hook is kept, tilde and all, and the emptied event goes");
+        }
     }
 
     #[test]
     fn an_entry_that_names_the_script_some_other_way_is_left_alone() {
-        // the person's own copy, by another interpreter or path: it counts as the hook being there
+        // the person's own copy, by another interpreter or path
         let mine = "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"bash /srv/tools/imux-claude-hook.sh session\"},{\"type\":\"command\",\"command\":\"bash $HOME/x/imux-claude-hook.sh resume\"}]}],\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"sh \\\"/opt/my claude/imux-claude-hook.sh\\\" session\"}]}]}}";
-        let m = merged(mine);
-        assert_eq!(m.text, mine);
-        assert_eq!(m.removed, 0);
-        assert!(m.added.is_empty());
+        assert_eq!(cleaned(mine), Removed { text: mine.to_string(), hooks: 0 });
     }
 
     #[test]
     fn the_old_hooks_of_imux_are_taken_out_and_nothing_else() {
         let old_name = "{ \"type\": \"command\", \"command\": \"imux agent name \\\"${IMUX_PANE_ID#%}\\\" x\" }";
-        let old_report = "{ \"type\": \"command\", \"command\": \"imux pane report-agent --source claude-hook --agent claude-code --state idle -- claude --resume x\" }";
-        let other = "{ \"type\": \"command\", \"command\": \"echo keep\" }";
+        let old_report = entry("imux pane report-agent --source claude-hook --agent claude-code --state idle -- claude --resume x");
+        let other = entry("echo keep");
         // a group of only old hooks goes whole; one that also holds another hook loses only the old one
         let text = format!(
             "{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{ \"hooks\": [{old_name}, {old_report}] }},\n      {{ \"hooks\": [{other}, {old_name}] }}\n    ],\n    \"UserPromptSubmit\": [\n      {{ \"hooks\": [{old_name}] }}\n    ]\n  }}\n}}\n"
         );
-        let m = merged(&text);
-        assert_has_hook(&m.text);
-        assert_eq!(m.removed, 4);
-        assert!(!m.text.contains("imux agent name") && !m.text.contains("claude-hook ") && !m.text.contains("report-agent"), "{}", m.text);
-        assert!(m.text.contains("echo keep"), "{}", m.text);
+        let m = cleaned(&text);
+        assert_eq!(m.hooks, 4);
+        assert_eq!(m.text, format!("{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{ \"hooks\": [{other}] }}\n    ]\n  }}\n}}\n"));
         // also the script of the first instructions
-        let m = merged("{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"sh ~/.claude/imux-agent-name.sh\"}]}]}}");
-        assert_eq!(m.removed, 1);
-        assert_has_hook(&m.text);
-        assert!(!m.text.contains("imux-agent-name.sh"));
+        let m = cleaned("{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"sh ~/.claude/imux-agent-name.sh\"}]}]}}");
+        assert_eq!(m, Removed { text: "{}".to_string(), hooks: 1 });
     }
 
     #[test]
     fn a_hook_that_only_looks_like_one_of_imux_is_not_taken_out() {
         let text = "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo imux is nice\"},{\"type\":\"command\",\"command\":\"my-imux-notes\"}]}]}}";
-        let m = merged(text);
-        assert_eq!(m.removed, 0);
-        assert!(m.text.contains("echo imux is nice") && m.text.contains("my-imux-notes"));
+        assert_eq!(cleaned(text), Removed { text: text.to_string(), hooks: 0 });
     }
 
     #[test]
-    fn spacing_styles_are_followed_or_at_least_valid() {
+    fn spacing_styles_stay_valid_and_only_what_was_emptied_goes() {
+        let ours = format!("{{\"hooks\":[{}]}}", entry(&format!("sh {SCRIPT} resume")));
         // tabs
-        let m = merged("{\n\t\"a\": 1\n}\n");
-        assert_has_hook(&m.text);
-        assert!(m.text.contains("\n\t\"hooks\": {\n\t\t\"SessionStart\""), "{}", m.text);
-        // one line
-        assert_has_hook(&merged("{\"a\":1,\"hooks\":{\"SessionStart\":[{\"hooks\":[]}]}}").text);
+        assert_eq!(cleaned(&format!("{{\n\t\"a\": 1,\n\t\"hooks\": {{\n\t\t\"SessionStart\": [{ours}]\n\t}}\n}}\n")).text, "{\n\t\"a\": 1\n}\n");
         // windows line endings and a byte order mark
-        assert_has_hook(&merged("\u{feff}{\r\n  \"a\": 1\r\n}\r\n").text);
-        // empty containers
-        assert_has_hook(&merged("{\"hooks\": {\"SessionStart\": [], \"UserPromptSubmit\": []}}").text);
-        // a key with an escaped quote in it before the member we add after
-        assert_has_hook(&merged("{\"we\\\"ird\": {\"x\": [1,2]}, \"hooks\": {\"Stop\": []}}").text);
+        let m = cleaned(&format!("\u{feff}{{\r\n  \"hooks\": {{\"SessionStart\": [{ours}]}},\r\n  \"a\": 1\r\n}}\r\n"));
+        assert_eq!(m.text, "\u{feff}{\r\n  \"a\": 1\r\n}\r\n");
+        // an event that was empty before is the person's, and holds "hooks" in place
+        let m = cleaned(&format!("{{\"hooks\":{{\"UserPromptSubmit\":[],\"SessionStart\":[{ours}]}}}}"));
+        assert_eq!(m.text, "{\"hooks\":{\"UserPromptSubmit\":[]}}");
+        // a key with an escaped quote in it before the member that goes
+        let m = cleaned(&format!("{{\"we\\\"ird\": {{\"x\": [1,2]}}, \"hooks\": {{\"SessionStart\": [{ours}]}}}}"));
+        assert_eq!(m.text, "{\"we\\\"ird\": {\"x\": [1,2]}}");
     }
 
     #[test]
-    fn a_file_that_cannot_be_changed_safely_is_refused_with_a_reason_and_left_as_it_is() {
-        for (text, why) in [
-            ("[]", "not a JSON object"),
-            ("{\"hooks\": []}", "\"hooks\" is not an object"),
-            ("{\"hooks\": {\"SessionStart\": {}}}", "is not a list"),
-            ("{\"a\": 1,}", "byte"),
-            ("// comment\n{}", "byte"),
-            ("{\"hooks\": ", "byte"),
-        ] {
-            let e = merge_claude_settings(text, REF).unwrap_err();
+    fn a_file_that_cannot_be_read_safely_is_refused_with_a_reason() {
+        for (text, why) in [("[]", "not a JSON object"), ("{\"a\": 1,}", "byte"), ("// comment\n{}", "byte"), ("{\"hooks\": ", "byte")] {
+            let e = without(text).unwrap_err();
             assert!(e.contains(why), "{text:?}: {e}");
+        }
+        // shapes imux never wrote hold nothing of its to take out
+        for text in ["{\"hooks\": []}", "{\"hooks\": {\"SessionStart\": {}}}", "{\"hooks\": {\"SessionStart\": [1, {\"hooks\": 2}]}}"] {
+            assert_eq!(cleaned(text).text, text);
         }
     }
 
@@ -707,8 +587,8 @@ mod tests {
         ];
         for text in samples {
             let before = parse(text).unwrap();
-            let m = merged(text);
-            assert_has_hook(&m.text);
+            let m = cleaned(text);
+            assert!(!m.text.contains("imux agent name"), "{}", m.text);
             let after = parse(&m.text).unwrap();
             for member in before.members().unwrap().iter().filter(|m| m.key != "hooks") {
                 let again = after.member(&member.key).unwrap_or_else(|| panic!("{} is gone from\n{}", member.key, m.text));

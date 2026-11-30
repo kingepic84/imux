@@ -1,19 +1,23 @@
-//! `imux setup`: put the manual, the agent skill, and the Claude Code hook where they are read, if
+//! `imux setup`: put the manual, the agent skill, and the Claude Code plugin where they are read, if
 //! they are not there yet.
 //!
 //! The texts are built into the binary, so what gets installed is the copy that matches this imux.
-//! The hook is a script (`examples/claude-hook.sh`) in Claude Code's directory plus the entries
-//! that call it in Claude Code's `settings.json`. imux writes that file only when it is not there:
-//! it has no business rewriting a file that holds a person's own settings, so an existing one is
-//! left as it is and the entries to add are printed.
+//! The plugin (`imux@imux`) holds the tool server's entry (`imux mcp`) and the hook, a script
+//! (`examples/claude-hook.sh`) with the entries that call it. imux writes its files to a directory
+//! of its own and has Claude Code register them with its own commands (`claude plugin ...`); it
+//! never writes Claude Code's plugin records. The only change it makes to Claude Code's
+//! `settings.json` is to take out the hooks that an earlier imux put there, once the plugin that
+//! replaces them is registered.
 //! This is the only place imux writes outside its own state directory, and only when the user runs
 //! the command. A file that is a symlink is left alone (a dotfiles manager owns it), one that
 //! differs from this imux's copy is brought up to date, and one that is the same is not touched.
 //! The shell startup file gets one line, `eval "$(imux init zsh)"` (or the shell's own spelling),
 //! added once at the end.
 
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The manual, as shipped (`docs/imux.1`).
 pub const MAN: &str = include_str!("../docs/imux.1");
@@ -21,22 +25,49 @@ pub const MAN: &str = include_str!("../docs/imux.1");
 /// The Claude Code hook script, as shipped (`examples/claude-hook.sh`).
 pub const CLAUDE_HOOK: &str = include_str!("../examples/claude-hook.sh");
 
-/// What the hook script is called in Claude Code's directory.
+/// The file name of the hook script.
 pub const CLAUDE_HOOK_NAME: &str = "imux-claude-hook.sh";
 
-/// Claude Code's directory (`~/.claude`, or the one `CLAUDE_CONFIG_DIR` names), where the hook script and `settings.json` go, and the
-/// home directory (no longer used for the path in the settings, which is always the whole one).
+/// The marketplace imux offers its plugin to Claude Code through, which holds the one plugin of
+/// the same name, and what Claude Code calls it.
+pub const MARKETPLACE: &str = "imux";
+pub const PLUGIN_ID: &str = "imux@imux";
+
+/// The Claude Code plugin to write and register.
 #[derive(Debug, Clone)]
-pub struct ClaudeHooks {
-    pub dir: PathBuf,
-    pub home: Option<PathBuf>,
+pub struct ClaudePlugin {
+    /// Where its files go: a marketplace that holds the plugin.
+    pub source: PathBuf,
+    /// Claude Code's directory, where hooks of an earlier imux may be.
+    pub claude_dir: PathBuf,
+    /// What Claude Code gets as `CLAUDE_CONFIG_DIR`: that directory when it is not `~/.claude`,
+    /// and nothing (the variable is taken away) when it is.
+    pub config_dir: Option<PathBuf>,
+    /// With the hook: not with `--no-claude-hooks`, which leaves hooks as they are.
+    pub hooks: bool,
+    /// The Claude Code program, `claude`.
+    pub program: PathBuf,
 }
 
-/// Where Claude Code keeps its files (the skill, the hook script, `settings.json`): the directory
+/// Where the plugin's files go: `$XDG_DATA_HOME/imux/claude-plugin`, else
+/// `~/.local/share/imux/claude-plugin`. Both arguments are the values of the variables.
+pub fn default_plugin_source(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    data_home(xdg_data_home, home).map(|base| base.join("imux/claude-plugin"))
+}
+
+/// `$XDG_DATA_HOME` when it is a whole path, else `~/.local/share`.
+fn data_home(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    match (xdg_data_home, home) {
+        (Some(x), _) if Path::new(x).is_absolute() => Some(PathBuf::from(x)),
+        (_, Some(h)) if !h.is_empty() => Some(PathBuf::from(h).join(".local/share")),
+        _ => None,
+    }
+}
+
+/// Where Claude Code keeps its files (the skill, `settings.json`): the directory
 /// `CLAUDE_CONFIG_DIR` names when it is set, else `~/.claude`. Claude Code itself reads everything
 /// from there, so imux puts its files there too. An empty value counts as not set, and a relative
-/// one is taken from the current directory, so that a path written into `settings.json` (which
-/// Claude Code runs from anywhere) is a whole one. `None` when there is neither the variable nor a
+/// one is taken from the current directory. `None` when there is neither the variable nor a
 /// home directory.
 pub fn claude_dir_from(config_dir: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>, cwd: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = config_dir.filter(|d| !d.is_empty()) {
@@ -123,7 +154,7 @@ pub struct Plan {
     /// there yet, the manpage step then does nothing and says nothing.
     pub man_present: Option<PathBuf>,
     pub skill: Option<PathBuf>,
-    pub claude: Option<ClaudeHooks>,
+    pub claude: Option<ClaudePlugin>,
     pub shell: Option<ShellRc>,
     /// The user's shell, when `imux init` has no line for it: said in the report, nothing added.
     pub unsupported_shell: Option<String>,
@@ -142,12 +173,7 @@ pub enum Outcome {
 /// Where the manual goes by default: `$XDG_DATA_HOME/man/man1/imux.1`, else
 /// `~/.local/share/man/man1/imux.1`. Both arguments are the values of the variables.
 pub fn default_man_path(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let base = match (xdg_data_home, home) {
-        (Some(x), _) if Path::new(x).is_absolute() => PathBuf::from(x),
-        (_, Some(h)) if !h.is_empty() => PathBuf::from(h).join(".local/share"),
-        _ => return None,
-    };
-    Some(base.join("man/man1/imux.1"))
+    data_home(xdg_data_home, home).map(|base| base.join("man/man1/imux.1"))
 }
 
 /// The manpage that was installed together with the binary `exe`, if there is one. A package puts
@@ -227,11 +253,9 @@ pub fn put(path: &Path, text: &str) -> io::Result<Outcome> {
     Ok(if was.is_some() { Outcome::Updated } else { Outcome::Installed })
 }
 
-/// How the settings name the script: by its whole path, quoted for the shell when it needs it. Never
-/// as `~/...`: Claude Code does not run a hook command that starts that way properly (imux 0.2.0 to
-/// 0.3.1 wrote it so; see `merge_claude_settings`, which writes those entries again).
-fn script_reference(script: &Path, _home: Option<&Path>) -> String {
-    let text = script.display().to_string();
+/// A path as a word of a shell command, quoted when it needs it.
+fn quoted(path: &Path) -> String {
+    let text = path.display().to_string();
     if text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) { text } else { format!("\"{}\"", text.replace('"', "\\\"")) }
 }
 
@@ -249,114 +273,214 @@ fn json_string(text: &str) -> String {
     out
 }
 
-/// The `settings.json` that lists the hook: the name on every prompt and at the start of a
-/// session, and the way back at the start of a session.
-pub fn claude_settings(script: &Path, home: Option<&Path>) -> String {
-    let reference = script_reference(script, home);
-    let entry = |what: &str| format!("{{ \"type\": \"command\", \"command\": {} }}", json_string(&format!("sh {reference} {what}")));
-    format!(
-        "{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{ \"hooks\": [\n        {},\n        {}\n      ] }}\n    ],\n    \"UserPromptSubmit\": [\n      {{ \"hooks\": [{}] }}\n    ]\n  }}\n}}\n",
-        entry("session"),
-        entry("resume"),
-        entry("session")
-    )
+/// What tells Claude Code to start `imux mcp`. The program is named without a directory, as the
+/// hook script names it, so that an upgrade that moves the binary (Homebrew does) changes nothing.
+pub const MCP_CONFIG: &str = "{\n  \"mcpServers\": {\n    \"imux\": { \"command\": \"imux\", \"args\": [\"mcp\"] }\n  }\n}\n";
+
+/// The plugin's hooks: the session's name on every prompt and at the start of a session, and the
+/// way back at the start of a session. Claude Code puts the plugin's own directory in place of the
+/// variable.
+pub const HOOKS_CONFIG: &str = r#"{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [
+        { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" session" },
+        { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" resume" }
+      ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\" session" }] }
+    ]
+  }
+}
+"#;
+
+/// The events imux has put hooks on.
+pub const HOOK_EVENTS: [&str; 2] = ["SessionStart", "UserPromptSubmit"];
+
+const ABOUT: &str = "Tools and hooks for agents in the panes of the imux terminal multiplexer";
+
+/// The files of the plugin, as paths under its source directory and their text. Without `hooks`
+/// the hook's two files are left out.
+pub fn plugin_files(hooks: bool) -> Vec<(&'static str, String)> {
+    let about = json_string(ABOUT);
+    let mut files = vec![
+        (
+            ".claude-plugin/marketplace.json",
+            format!(
+                "{{\n  \"name\": \"{MARKETPLACE}\",\n  \"description\": {about},\n  \"owner\": {{ \"name\": \"imux\" }},\n  \"plugins\": [{{ \"name\": \"imux\", \"source\": \"./plugin\", \"description\": {about} }}]\n}}\n"
+            ),
+        ),
+        (
+            "plugin/.claude-plugin/plugin.json",
+            format!(
+                "{{\n  \"name\": \"imux\",\n  \"version\": {},\n  \"description\": {about},\n  \"author\": {{ \"name\": \"imux\" }}\n}}\n",
+                json_string(env!("CARGO_PKG_VERSION"))
+            ),
+        ),
+        ("plugin/.mcp.json", MCP_CONFIG.to_string()),
+    ];
+    if hooks {
+        files.push(("plugin/hooks/hooks.json", HOOKS_CONFIG.to_string()));
+        files.push(("plugin/hooks/imux-claude-hook.sh", CLAUDE_HOOK.to_string()));
+    }
+    files
 }
 
-/// Install the Claude Code hook: the script (kept up to date like the skill) and, when
-/// `settings.json` is not there, a `settings.json` that calls it. An existing one is never
-/// changed: it is said whether it lists the hook, and if it does not, what to add.
-fn install_claude(hooks: &ClaudeHooks) -> io::Result<String> {
-    let mut report = String::new();
-    let script = hooks.dir.join(CLAUDE_HOOK_NAME);
-    let outcome = put(&script, CLAUDE_HOOK).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", script.display())))?;
-    report.push_str(&line("claude hook", &script, &outcome));
-    if matches!(outcome, Outcome::Skipped(_)) {
+/// Whether a command of a hook in `settings.json` is one that imux put there: the script named
+/// with `~` (0.2.0 to 0.3.1) or by its whole path `script` (0.3.2), and the inline commands and
+/// the script of the instructions before that. A command that names the script in some other way
+/// (a copy of the person's own, say) is theirs.
+pub fn is_imux_hook(command: &str, script: &Path) -> bool {
+    if command.contains(CLAUDE_HOOK_NAME) {
+        let reference = quoted(script);
+        command.starts_with("sh ~/") || ["session", "resume"].iter().any(|what| command == format!("sh {reference} {what}"))
+    } else {
+        ["imux agent name", "imux-agent-name.sh", "--source claude-hook"].iter().any(|old| command.contains(old))
+    }
+}
+
+/// Why Claude Code did not do what it was asked.
+enum Refused {
+    NotFound,
+    Failed(String),
+}
+
+/// How long one command of Claude Code may take.
+const CLAUDE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Run Claude Code with `args`, without a terminal to ask anything on.
+fn run_claude(plugin: &ClaudePlugin, args: &[&str]) -> Result<(), Refused> {
+    let mut command = Command::new(&plugin.program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    match &plugin.config_dir {
+        Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
+        None => command.env_remove("CLAUDE_CONFIG_DIR"),
+    };
+    let mut child = command.spawn().map_err(|e| if e.kind() == io::ErrorKind::NotFound { Refused::NotFound } else { Refused::Failed(e.to_string()) })?;
+    // read as it runs, so that a talkative command never waits for a full pipe
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut text);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    }
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let until = Instant::now() + CLAUDE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Refused::Failed(format!("it did not finish in {} seconds", CLAUDE_TIMEOUT.as_secs())));
+            }
+            Err(e) => return Err(Refused::Failed(e.to_string())),
+        }
+    };
+    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if status.success() {
+        return Ok(());
+    }
+    let said = err.lines().chain(out.lines()).map(|l| crate::sanitize::clean(l.trim())).find(|l| !l.is_empty());
+    Err(Refused::Failed(said.unwrap_or_else(|| format!("it ended with {status}"))))
+}
+
+/// Write the plugin's files and have Claude Code register it, which also turns it on again when it
+/// was off; then take the hooks of an earlier imux out of its settings, which the plugin replaces.
+/// When Claude Code is not there or refuses, the commands to run are printed and the old hooks stay.
+fn install_claude(plugin: &ClaudePlugin) -> io::Result<String> {
+    let mut outcomes = Vec::new();
+    for (name, text) in plugin_files(plugin.hooks) {
+        let path = plugin.source.join(name);
+        let outcome = put(&path, &text).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        if matches!(outcome, Outcome::Skipped(_)) {
+            return Ok(line("claude plugin", &path, &outcome));
+        }
+        outcomes.push(outcome);
+    }
+    let outcome = if outcomes.iter().all(|o| *o == Outcome::Unchanged) {
+        Outcome::Unchanged
+    } else if outcomes.iter().all(|o| *o == Outcome::Installed) {
+        Outcome::Installed
+    } else {
+        Outcome::Updated
+    };
+    let mut report = line("claude plugin", &plugin.source, &outcome);
+    // the settings as they are before Claude Code writes to them, for the copy that is kept
+    let before = std::fs::read_to_string(plugin.claude_dir.join("settings.json")).ok();
+    let source = plugin.source.display().to_string();
+    let registered = run_claude(plugin, &["plugin", "marketplace", "add", &source]).and_then(|()| run_claude(plugin, &["plugin", "install", PLUGIN_ID]));
+    if let Err(why) = registered {
+        let why = match why {
+            Refused::NotFound => format!("{} was not found", plugin.program.display()),
+            Refused::Failed(said) => said,
+        };
+        report.push_str(&format!(
+            "claude plugin: not registered with Claude Code ({why}); to register it, run:\n  claude plugin marketplace add {}\n  claude plugin install {PLUGIN_ID}\n",
+            quoted(&plugin.source)
+        ));
         return Ok(report);
     }
-    let settings = hooks.dir.join("settings.json");
-    let wanted = claude_settings(&script, hooks.home.as_deref());
-    let existing = match std::fs::symlink_metadata(&settings) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            report.push_str(&format!("claude hook: left {} alone, it is a symlink; add the hooks to it yourself:\n{wanted}", settings.display()));
-            return Ok(report);
-        }
-        Ok(meta) if !meta.is_file() => {
-            report.push_str(&format!("claude hook: left {} alone, it is not a regular file\n", settings.display()));
-            return Ok(report);
-        }
-        Ok(_) => Some(std::fs::read_to_string(&settings).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", settings.display())))?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", settings.display()))),
-    };
-    match existing {
-        None => {
-            put(&settings, &wanted).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", settings.display())))?;
-            report.push_str(&format!("claude hook: installed {} (it calls the script)\n", settings.display()));
-        }
-        Some(text) if text.trim().is_empty() => {
-            write_replacing(&settings, &wanted).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", settings.display())))?;
-            report.push_str(&format!("claude hook: {} was empty; it now calls the script\n", settings.display()));
-        }
-        Some(text) => {
-            let reference = script_reference(&script, hooks.home.as_deref());
-            match merge_claude_settings(&text, &reference) {
-                Ok(merged) if merged.text == text => {
-                    report.push_str(&format!("claude hook: {} already calls the script\n", settings.display()));
-                }
-                Ok(merged) => {
+    report.push_str(&format!("claude plugin: {PLUGIN_ID} is installed and on; Claude Code sessions started from now on have it (/reload-plugins in a running one)\n"));
+    if plugin.hooks {
+        report.push_str(&remove_old_hooks(&plugin.claude_dir, before.as_deref())?);
+    }
+    Ok(report)
+}
+
+/// Take the hooks of an earlier imux out of `settings.json` (every other byte stays) and remove
+/// its script from Claude Code's directory when nothing there calls it any more. `before` is the
+/// file as it was when setup began.
+fn remove_old_hooks(claude: &Path, before: Option<&str>) -> io::Result<String> {
+    let mut report = String::new();
+    let script = claude.join(CLAUDE_HOOK_NAME);
+    let settings = claude.join("settings.json");
+    let named = |path: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    if let Ok(text) = std::fs::read_to_string(&settings)
+        && [CLAUDE_HOOK_NAME, "imux agent name", "imux-agent-name.sh", "claude-hook"].iter().any(|sign| text.contains(sign))
+    {
+        let by_hand = |why: &str| format!("claude hooks: left {} alone, {why}; the plugin has the hooks now, so take imux's out of it yourself\n", settings.display());
+        match crate::jsonedit::remove_hooks(&text, &HOOK_EVENTS, &|command| is_imux_hook(command, &script)) {
+            Err(why) => report.push_str(&by_hand(&format!("it could not be changed safely ({why})"))),
+            Ok(removed) if removed.hooks == 0 => {}
+            Ok(removed) => {
+                let meta = std::fs::symlink_metadata(&settings).map_err(|e| named(&settings, e))?;
+                if meta.file_type().is_symlink() {
+                    report.push_str(&by_hand("it is a symlink"));
+                } else {
                     // the file as it was is kept once: a later run must not replace the first copy
                     let backup = PathBuf::from(format!("{}.imux-backup", settings.display()));
                     if !backup.exists() {
-                        std::fs::copy(&settings, &backup).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", backup.display())))?;
+                        std::fs::copy(&settings, &backup).map_err(|e| named(&backup, e))?;
+                        if let Some(before) = before {
+                            std::fs::write(&backup, before).map_err(|e| named(&backup, e))?;
+                        }
                     }
-                    write_replacing(&settings, &merged.text).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", settings.display())))?;
-                    let mut said = format!("claude hook: added the hook to {} ({})", settings.display(), merged.added.join(" and "));
-                    if merged.removed > 0 {
-                        said.push_str(&format!(", and took out {} hook{} of imux's own from before", merged.removed, if merged.removed == 1 { "" } else { "s" }));
-                    }
-                    said.push_str(&format!("; the file as it was is kept as {}\n", backup.display()));
-                    report.push_str(&said);
-                }
-                Err(why) => {
+                    write_replacing(&settings, &removed.text).map_err(|e| named(&settings, e))?;
                     report.push_str(&format!(
-                        "claude hook: left {} alone, it could not be changed safely ({why}); add these entries to its \"hooks\" yourself (merge them into the lists you have):\n{wanted}",
-                        settings.display()
+                        "claude hooks: took {} hook{} of imux's own out of {} (the plugin has them now); the file as it was is kept as {}\n",
+                        removed.hooks,
+                        if removed.hooks == 1 { "" } else { "s" },
+                        settings.display(),
+                        backup.display()
                     ));
                 }
             }
         }
     }
+    // only a plain file that starts as imux's script does, and that no settings file names
+    let ours = std::fs::symlink_metadata(&script).is_ok_and(|m| m.is_file()) && std::fs::read_to_string(&script).is_ok_and(|t| t.starts_with("#!/bin/sh\n# Claude Code hook for imux"));
+    let called = ["settings.json", "settings.local.json"].iter().any(|f| std::fs::read(claude.join(f)).is_ok_and(|t| String::from_utf8_lossy(&t).contains(CLAUDE_HOOK_NAME)));
+    if ours && !called {
+        std::fs::remove_file(&script).map_err(|e| named(&script, e))?;
+        report.push_str(&format!("claude hooks: removed {}, which nothing calls now\n", script.display()));
+    }
     Ok(report)
-}
-
-/// The groups of hooks imux wants in Claude Code's settings, for the script written as `reference`.
-fn claude_groups(reference: &str) -> Vec<(&'static str, String)> {
-    let group = |what: &[&str]| {
-        let entries: Vec<String> = what.iter().map(|w| format!("    {{ \"type\": \"command\", \"command\": {} }}", json_string(&format!("sh {reference} {w}")))).collect();
-        format!("{{\n  \"hooks\": [\n{}\n  ]\n}}", entries.join(",\n"))
-    };
-    vec![("SessionStart", group(&["session", "resume"])), ("UserPromptSubmit", group(&["session"]))]
-}
-
-/// `settings.json` text with the hook of imux in it: added to the lists of the events it is for, the
-/// old inline hooks of imux's own taken out (`imux agent name`, the first instructions' script), and
-/// everything else as the person wrote it.
-pub fn merge_claude_settings(text: &str, reference: &str) -> Result<crate::jsonedit::Merged, String> {
-    let events = claude_groups(reference);
-    // imux 0.2.0 to 0.3.1 named the script as `sh ~/.claude/imux-claude-hook.sh ...`, which Claude
-    // Code does not run properly: those entries are taken out and written again with the whole
-    // path. A command that names the script in some other way (a copy of the person's own, say)
-    // is left as it is and counts as the hook being there.
-    let is_tilde = |c: &str| c.starts_with("sh ~/") && c.contains(CLAUDE_HOOK_NAME);
-    let is_ours = |t: &str| {
-        t.match_indices(CLAUDE_HOOK_NAME).any(|(at, _)| {
-            let before = &t[..at];
-            let command = &t[before.rfind('"').map_or(0, |q| q + 1)..];
-            !command.starts_with("sh ~/")
-        })
-    };
-    let is_old = |c: &str| is_tilde(c) || (!c.contains(CLAUDE_HOOK_NAME) && (c.contains("imux agent name") || c.contains("imux-agent-name.sh") || c.contains("--source claude-hook")));
-    crate::jsonedit::merge_hooks(text, &crate::jsonedit::Wanted { events: &events, is_ours: &is_ours, is_old: &is_old })
 }
 
 /// Replace the file at `path` with `text` in one step, keeping its mode (settings may be private).
@@ -402,8 +526,8 @@ pub fn run(plan: &Plan) -> io::Result<String> {
         let outcome = put(path, crate::skill::TEXT).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         report.push_str(&line("skill", path, &outcome));
     }
-    if let Some(hooks) = &plan.claude {
-        report.push_str(&install_claude(hooks)?);
+    if let Some(plugin) = &plan.claude {
+        report.push_str(&install_claude(plugin)?);
     }
     if let Some(name) = &plan.unsupported_shell {
         report.push_str(&format!("shell: nothing added: imux init has a line for zsh, bash and fish, not for {name}\n"));
@@ -711,62 +835,103 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A plan for the plugin alone, in `dir`, with `true` standing in for Claude Code (it takes
+    /// every command).
     fn hooks_in(dir: &Path) -> Plan {
-        Plan { claude: Some(ClaudeHooks { dir: dir.join("home/.claude"), home: Some(dir.join("home")) }), ..Plan::default() }
+        let plugin = ClaudePlugin { source: dir.join("share/claude-plugin"), claude_dir: dir.join("home/.claude"), config_dir: None, hooks: true, program: "true".into() };
+        Plan { claude: Some(plugin), ..Plan::default() }
+    }
+
+    /// The same with another program in Claude Code's place.
+    fn with_program(dir: &Path, program: &str) -> Plan {
+        let mut plan = hooks_in(dir);
+        plan.claude.as_mut().unwrap().program = program.into();
+        plan
+    }
+
+    /// `settings.json` as imux 0.3.2 wrote it, with a setting of the person's own.
+    fn settings_of_before(claude: &Path) -> String {
+        let script = claude.join(CLAUDE_HOOK_NAME);
+        format!(
+            "{{\n  \"permissions\": {{ \"allow\": [\"Bash(ls)\"] }},\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"sh {0} session\" }}, {{ \"type\": \"command\", \"command\": \"sh {0} resume\" }}] }}\n    ],\n    \"UserPromptSubmit\": [\n      {{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"sh {0} session\" }}] }}\n    ]\n  }}\n}}\n",
+            script.display()
+        )
     }
 
     #[test]
-    fn the_claude_hook_is_the_shipped_script_and_a_new_settings_file_calls_it() {
+    fn the_plugin_holds_the_shipped_script_and_nothing_goes_into_the_settings() {
         let on_disk = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/claude-hook.sh")).unwrap();
         assert_eq!(on_disk, CLAUDE_HOOK);
         let dir = scratch("claude-new");
         let report = run(&hooks_in(&dir)).unwrap();
-        let script = dir.join("home/.claude").join(CLAUDE_HOOK_NAME);
-        assert_eq!(std::fs::read_to_string(&script).unwrap(), CLAUDE_HOOK);
-        assert!(report.contains("claude hook: installed") && report.contains("settings.json (it calls the script)"), "{report}");
-        let settings = std::fs::read_to_string(dir.join("home/.claude/settings.json")).unwrap();
-        assert!(settings.contains(&format!("\"command\": \"sh {} session\"", script.display())), "{settings}");
-        assert!(settings.contains(&format!("sh {} resume", script.display())), "{settings}");
-        assert!(settings.contains("\"SessionStart\"") && settings.contains("\"UserPromptSubmit\""), "{settings}");
+        let source = dir.join("share/claude-plugin");
+        let read = |name: &str| std::fs::read_to_string(source.join(name)).unwrap();
+        assert_eq!(read("plugin/hooks/imux-claude-hook.sh"), CLAUDE_HOOK);
+        assert!(report.contains("claude plugin: installed") && report.contains("imux@imux is installed and on"), "{report}");
+        let market = crate::jsonedit::parse(&read(".claude-plugin/marketplace.json")).unwrap();
+        assert_eq!(market.member("name").and_then(crate::jsonedit::Node::str), Some(MARKETPLACE));
+        let manifest = crate::jsonedit::parse(&read("plugin/.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(manifest.member("name").and_then(crate::jsonedit::Node::str), Some("imux"));
+        assert_eq!(manifest.member("version").and_then(crate::jsonedit::Node::str), Some(env!("CARGO_PKG_VERSION")));
+        assert!(crate::jsonedit::parse(&read("plugin/.mcp.json")).is_ok());
+        let hooks = read("plugin/hooks/hooks.json");
+        let parsed = crate::jsonedit::parse(&hooks).unwrap();
+        for event in HOOK_EVENTS {
+            assert!(parsed.member("hooks").and_then(|h| h.member(event)).is_some(), "{event}: {hooks}");
+        }
+        assert!(hooks.contains("sh \\\"${CLAUDE_PLUGIN_ROOT}/hooks/imux-claude-hook.sh\\\" resume") && !hooks.contains('~'), "{hooks}");
+        assert!(!dir.join("home/.claude").exists(), "nothing is written in Claude Code's directory by imux");
         // the second run changes nothing and says so
         let again = run(&hooks_in(&dir)).unwrap();
-        assert!(again.contains("claude hook: already installed") && again.contains("already calls the script"), "{again}");
+        assert!(again.contains("claude plugin: already installed"), "{again}");
+        // without the hooks, the plugin has none
+        let bare = scratch("claude-bare");
+        let mut plan = hooks_in(&bare);
+        plan.claude.as_mut().unwrap().hooks = false;
+        run(&plan).unwrap();
+        assert!(bare.join("share/claude-plugin/plugin/.mcp.json").exists() && !bare.join("share/claude-plugin/plugin/hooks").exists());
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bare);
     }
 
     #[test]
-    fn an_existing_settings_file_gets_the_hook_added_with_a_copy_of_the_old_one_and_a_second_run_changes_nothing() {
+    fn old_hooks_leave_the_settings_once_the_plugin_is_registered_and_not_before() {
         let dir = scratch("claude-existing");
         let claude = dir.join("home/.claude");
         std::fs::create_dir_all(&claude).unwrap();
-        let mine = "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] }\n}\n";
-        std::fs::write(claude.join("settings.json"), mine).unwrap();
+        let mine = settings_of_before(&claude);
+        let settings = claude.join("settings.json");
+        let script = claude.join(CLAUDE_HOOK_NAME);
+        std::fs::write(&settings, &mine).unwrap();
+        std::fs::write(&script, CLAUDE_HOOK).unwrap();
+        // Claude Code refuses, or is not there: the old hooks keep working, and the commands are said
+        for (program, why) in [("false", "ended with"), ("/nonexistent/claude", "was not found")] {
+            let report = run(&with_program(&dir, program)).unwrap();
+            assert!(report.contains("not registered") && report.contains(why) && report.contains("claude plugin install imux@imux"), "{report}");
+            assert_eq!(std::fs::read_to_string(&settings).unwrap(), mine);
+            assert!(script.exists());
+        }
         let report = run(&hooks_in(&dir)).unwrap();
-        assert!(report.contains("added the hook to") && report.contains("SessionStart and UserPromptSubmit"), "{report}");
-        let now = std::fs::read_to_string(claude.join("settings.json")).unwrap();
-        assert!(now.contains("\"permissions\": { \"allow\": [\"Bash(ls)\"] }") && now.contains(&format!("sh {}/imux-claude-hook.sh resume", claude.display())), "{now}");
+        assert!(report.contains("took 3 hooks of imux's own out of") && report.contains("which nothing calls now"), "{report}");
+        let now = std::fs::read_to_string(&settings).unwrap();
+        assert_eq!(now, "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] }\n}\n");
         assert_eq!(std::fs::read_to_string(claude.join("settings.json.imux-backup")).unwrap(), mine, "the file as it was is kept");
-        assert!(claude.join(CLAUDE_HOOK_NAME).exists());
+        assert!(!script.exists());
         let again = run(&hooks_in(&dir)).unwrap();
-        assert!(again.contains("already calls the script"), "{again}");
-        assert_eq!(std::fs::read_to_string(claude.join("settings.json")).unwrap(), now, "a second run changes nothing");
-        assert_eq!(std::fs::read_to_string(claude.join("settings.json.imux-backup")).unwrap(), mine, "and the first copy stays");
-        // hooks of imux's own from before are taken out
-        let old = "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"imux agent name 1 x\"}]}]}}";
-        std::fs::write(claude.join("settings.json"), old).unwrap();
+        assert!(!again.contains("claude hooks:"), "{again}");
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), now, "a second run changes nothing");
+        // a script of the person's own under that name is not removed
+        std::fs::write(&script, "#!/bin/sh\necho mine\n").unwrap();
+        run(&hooks_in(&dir)).unwrap();
+        assert!(script.exists());
+        // a file that cannot be changed safely is left alone, and so is the script it calls
+        std::fs::write(&script, CLAUDE_HOOK).unwrap();
+        let odd = format!("{{ // mine\n  \"x\": \"sh {} session\"\n}}", script.display());
+        std::fs::write(&settings, &odd).unwrap();
         let report = run(&hooks_in(&dir)).unwrap();
-        assert!(report.contains("took out 1 hook of imux's own from before"), "{report}");
-        let now = std::fs::read_to_string(claude.join("settings.json")).unwrap();
-        assert!(!now.contains("imux agent name") && now.contains("imux-claude-hook.sh"), "{now}");
-        // a file that cannot be changed safely is left alone and the entries are printed
-        std::fs::write(claude.join("settings.json"), "{ // mine\n}").unwrap();
-        let report = run(&hooks_in(&dir)).unwrap();
-        assert!(report.contains("could not be changed safely") && report.contains(&format!("sh {}/imux-claude-hook.sh resume", claude.display())), "{report}");
-        assert_eq!(std::fs::read_to_string(claude.join("settings.json")).unwrap(), "{ // mine\n}");
-        // an empty file just gets the settings
-        std::fs::write(claude.join("settings.json"), "  \n").unwrap();
-        assert!(run(&hooks_in(&dir)).unwrap().contains("was empty"));
-        assert!(std::fs::read_to_string(claude.join("settings.json")).unwrap().contains("imux-claude-hook.sh session"));
+        assert!(report.contains("could not be changed safely") && report.contains("take imux's out of it yourself"), "{report}");
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), odd);
+        assert!(script.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -784,33 +949,45 @@ mod tests {
     }
 
     #[test]
-    fn a_symlinked_script_or_settings_file_is_left_alone() {
+    fn a_symlinked_script_plugin_file_or_settings_file_is_left_alone() {
         let dir = scratch("claude-links");
         let claude = dir.join("home/.claude");
         std::fs::create_dir_all(&claude).unwrap();
         let theirs = dir.join("dotfiles-settings.json");
-        std::fs::write(&theirs, "{}").unwrap();
+        let mine = settings_of_before(&claude);
+        std::fs::write(&theirs, &mine).unwrap();
         std::os::unix::fs::symlink(&theirs, claude.join("settings.json")).unwrap();
-        let report = run(&hooks_in(&dir)).unwrap();
-        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
-        assert!(report.contains("it is a symlink"), "{report}");
         let other = dir.join("dotfiles-hook.sh");
-        std::fs::write(&other, "mine").unwrap();
-        std::fs::remove_file(claude.join(CLAUDE_HOOK_NAME)).unwrap();
+        std::fs::write(&other, CLAUDE_HOOK).unwrap();
         std::os::unix::fs::symlink(&other, claude.join(CLAUDE_HOOK_NAME)).unwrap();
         let report = run(&hooks_in(&dir)).unwrap();
-        assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine");
-        assert!(report.contains("left") && report.contains("alone"), "{report}");
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), mine);
+        assert!(report.contains("it is a symlink"), "{report}");
+        assert!(std::fs::symlink_metadata(claude.join(CLAUDE_HOOK_NAME)).is_ok(), "a linked script stays");
+        // a file of the plugin that is a symlink: nothing is registered with half a plugin
+        let manifest = dir.join("share/claude-plugin/plugin/.claude-plugin/plugin.json");
+        std::fs::remove_file(&manifest).unwrap();
+        std::os::unix::fs::symlink(&other, &manifest).unwrap();
+        let report = run(&hooks_in(&dir)).unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), CLAUDE_HOOK);
+        assert!(report.contains("left") && report.contains("alone") && !report.contains("installed and on"), "{report}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_path_outside_home_or_with_a_space_is_written_so_the_shell_and_json_read_it() {
+    fn the_hooks_of_before_are_known_also_by_a_path_with_a_space_and_other_commands_are_not() {
         let script = Path::new("/opt/my claude/imux-claude-hook.sh");
-        let text = claude_settings(script, Some(Path::new("/home/me")));
-        assert!(text.contains("\"command\": \"sh \\\"/opt/my claude/imux-claude-hook.sh\\\" session\""), "{text}");
-        let under = claude_settings(Path::new("/home/me/.claude/imux-claude-hook.sh"), Some(Path::new("/home/me")));
-        assert!(under.contains("sh /home/me/.claude/imux-claude-hook.sh session"), "{under}");
+        assert!(is_imux_hook("sh \"/opt/my claude/imux-claude-hook.sh\" session", script));
+        assert!(is_imux_hook("sh \"/opt/my claude/imux-claude-hook.sh\" resume", script));
+        assert!(is_imux_hook("sh ~/.claude/imux-claude-hook.sh session", script), "as 0.2.0 to 0.3.1 wrote it");
+        assert!(is_imux_hook("imux agent name \"$IMUX_PANE_ID\" x", script));
+        assert!(is_imux_hook("sh /x/imux-agent-name.sh", script));
+        for theirs in ["bash \"/opt/my claude/imux-claude-hook.sh\" session", "sh /srv/x/imux-claude-hook.sh session", "sh \"/opt/my claude/imux-claude-hook.sh\" session; echo more", "echo imux is nice"] {
+            assert!(!is_imux_hook(theirs, script), "{theirs}");
+        }
+        assert_eq!(default_plugin_source(None, Some("/h")), Some(PathBuf::from("/h/.local/share/imux/claude-plugin")));
+        assert_eq!(default_plugin_source(Some("/x"), Some("/h")), Some(PathBuf::from("/x/imux/claude-plugin")));
+        assert_eq!(default_plugin_source(None, None), None);
     }
 
     type EnvFn = Box<dyn Fn(&str) -> Option<String>>;
@@ -944,22 +1121,26 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_in_a_claude_config_dir_is_found_by_its_whole_path_or_under_home() {
+    fn the_hooks_in_a_claude_config_dir_are_taken_out_there_and_only_there() {
         let dir = scratch("cfgdir");
-        // outside the home directory (and with a space in the name): the whole path, quoted
+        // outside the home directory, with a space in the name: 0.3.2 quoted the path
         let outside = dir.join("elsewhere/claude config");
-        let plan = Plan { claude: Some(ClaudeHooks { dir: outside.clone(), home: Some(dir.join("home")) }), ..Plan::default() };
-        run(&plan).unwrap();
-        assert!(outside.join(CLAUDE_HOOK_NAME).exists());
-        let settings = std::fs::read_to_string(outside.join("settings.json")).unwrap();
-        assert!(settings.contains(&format!("sh \\\"{}/imux-claude-hook.sh\\\" session", outside.display())), "{settings}");
-        // under the home directory: the whole path too, never ~
-        let under = dir.join("home/cfg/claude");
-        let plan = Plan { claude: Some(ClaudeHooks { dir: under.clone(), home: Some(dir.join("home")) }), ..Plan::default() };
-        run(&plan).unwrap();
-        let settings = std::fs::read_to_string(under.join("settings.json")).unwrap();
-        assert!(settings.contains(&format!("sh {}/imux-claude-hook.sh session", under.display())) && settings.contains(&format!("sh {}/imux-claude-hook.sh resume", under.display())), "{settings}");
-        assert!(!dir.join("home/.claude").exists(), "~/.claude is not touched");
+        let usual = dir.join("home/.claude");
+        for claude in [&outside, &usual] {
+            std::fs::create_dir_all(claude).unwrap();
+        }
+        let script = outside.join(CLAUDE_HOOK_NAME);
+        let old = format!("{{\"hooks\":{{\"UserPromptSubmit\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"sh \\\"{}\\\" session\"}}]}}]}}}}", script.display());
+        std::fs::write(outside.join("settings.json"), &old).unwrap();
+        let theirs = settings_of_before(&usual);
+        std::fs::write(usual.join("settings.json"), &theirs).unwrap();
+        let mut plan = hooks_in(&dir);
+        let plugin = plan.claude.as_mut().unwrap();
+        (plugin.claude_dir, plugin.config_dir) = (outside.clone(), Some(outside.clone()));
+        let report = run(&plan).unwrap();
+        assert!(report.contains("took 1 hook of imux's own out of"), "{report}");
+        assert_eq!(std::fs::read_to_string(outside.join("settings.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(usual.join("settings.json")).unwrap(), theirs, "~/.claude is not touched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

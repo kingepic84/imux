@@ -1,9 +1,9 @@
 #!/bin/sh
-# Claude Code hook for imux. `imux setup` installs it as ~/.claude/imux-claude-hook.sh and lists it
-# in Claude Code's settings.json:
+# Claude Code hook for imux. `imux setup` installs it as part of its Claude Code plugin
+# (imux@imux), whose hooks run it:
 #
-#   sh ~/.claude/imux-claude-hook.sh session   on SessionStart and UserPromptSubmit
-#   sh ~/.claude/imux-claude-hook.sh resume    on SessionStart
+#   sh <plugin>/hooks/imux-claude-hook.sh session   on SessionStart and UserPromptSubmit
+#   sh <plugin>/hooks/imux-claude-hook.sh resume    on SessionStart
 #
 # session: tells imux the name of the Claude Code session in this pane (the one set with /rename):
 #          `imux agent session`. Claude Code sends the name in the hook's input (session_title); one

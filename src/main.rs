@@ -377,13 +377,19 @@ fn run(args: &[String]) -> Result<i32, Failure> {
                     return Err(Failure::Io(std::io::Error::other("HOME is not set (or give --skill-path, or set CLAUDE_CONFIG_DIR)")));
                 }
             }
-            // The hook is part of the Claude Code setup with the skill: `--no-skill` leaves both alone.
-            if !m.get_flag("no-claude-hooks") && !m.get_flag("no-skill") {
-                let dir = m.get_one::<String>("claude-dir").map(std::path::PathBuf::from).or_else(imux::setup::claude_dir);
-                let Some(dir) = dir else {
+            // The plugin is part of the Claude Code setup with the skill: `--no-skill` leaves both alone.
+            if !m.get_flag("no-skill") {
+                // a relative directory is taken from here: Claude Code is told it as it is
+                let given = m.get_one::<String>("claude-dir").map(|d| std::path::absolute(d).unwrap_or_else(|_| std::path::PathBuf::from(d)));
+                let Some(claude_dir) = given.or_else(imux::setup::claude_dir) else {
                     return Err(Failure::Io(std::io::Error::other("HOME is not set (or give --claude-dir, or set CLAUDE_CONFIG_DIR)")));
                 };
-                plan.claude = Some(imux::setup::ClaudeHooks { dir, home: home.clone().filter(|h| !h.is_empty()).map(std::path::PathBuf::from) });
+                let Some(source) = imux::setup::default_plugin_source(xdg.as_deref(), home.as_deref()) else {
+                    return Err(Failure::Io(std::io::Error::other("HOME is not set (set it or XDG_DATA_HOME, or use --no-skill)")));
+                };
+                let usual = home.as_deref().filter(|h| !h.is_empty()).map(|h| std::path::Path::new(h).join(".claude"));
+                let config_dir = (usual.as_deref() != Some(claude_dir.as_path())).then(|| claude_dir.clone());
+                plan.claude = Some(imux::setup::ClaudePlugin { source, claude_dir, config_dir, hooks: !m.get_flag("no-claude-hooks"), program: "claude".into() });
             }
             if !m.get_flag("no-shell") {
                 let chosen = m.get_one::<String>("shell").cloned().or_else(|| std::env::var("SHELL").ok()).unwrap_or_default();
@@ -420,6 +426,10 @@ fn run(args: &[String]) -> Result<i32, Failure> {
         }
         Some(("version", _)) => print_to_stdout(&format!("imux {}\n", env!("CARGO_PKG_VERSION"))),
         Some(("server", _)) => Ok(server::run().map(|()| 0)?),
+        Some(("mcp", _)) if std::io::IsTerminal::is_terminal(&std::io::stdin()) => Err(Failure::Usage(
+            "mcp is the tool server Claude Code starts by itself, over the standard input and output; imux setup installs the plugin that tells it to".to_string(),
+        )),
+        Some(("mcp", _)) => Ok(imux::mcp::run().map(|()| 0)?),
         Some((name, _)) => external(name, args),
     }
 }
