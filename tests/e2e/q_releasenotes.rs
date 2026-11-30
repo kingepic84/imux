@@ -59,10 +59,18 @@ fn q_releasenotes() {
         let (ok, _) = check(&root.join("release-notes"), tag);
         t.ok(&format!("{tag} has its notes"), ok);
     }
-    let release = std::fs::read_to_string(root.join(".forgejo/workflows/release.yml")).unwrap_or_default();
-    t.ok("the release workflow checks the notes before it builds", release.find("check-release-notes.py").is_some_and(|c| c < release.find("scripts/release.sh").unwrap_or(0)));
-    t.ok("publishes the file as the text of the release, and refuses without it", release.contains("release-notes/$tag.md") && release.contains("not publishing"));
-    let ci = std::fs::read_to_string(root.join(".forgejo/workflows/ci.yml")).unwrap_or_default();
-    t.ok("the CI checks the notes on a tag", ci.contains("check-release-notes.py"));
+    let workflow = std::fs::read_to_string(root.join(".forgejo/workflows/ci.yml")).unwrap_or_default();
+    // one workflow with the jobs test, build and publish, in that order in the file
+    let jobs: Vec<&str> = ["\n  test:\n", "\n  build:\n", "\n  publish:\n"].iter().scan(workflow.as_str(), |rest, name| {
+        let (before, after) = rest.split_once(name)?;
+        *rest = after;
+        Some(before)
+    }).collect();
+    let last = workflow.split_once("\n  publish:\n").map_or("", |(_, after)| after);
+    let (test, build, publish) = (jobs.get(1).copied().unwrap_or(""), jobs.get(2).copied().unwrap_or(""), last);
+    t.ok("the build job checks the notes before it builds", build.find("check-release-notes.py").is_some_and(|c| build.find("scripts/release.sh").is_some_and(|b| c < b)));
+    t.ok("publishes the file as the text of the release, and refuses without it", publish.contains("release-notes/$tag.md") && publish.contains("not publishing"));
+    t.ok("the test job checks the notes on a release", test.contains("check-release-notes.py"));
+    t.ok("nothing is published unless test and build passed", publish.contains("needs: [test, build]") && publish.contains("needs.test.result == 'success' && needs.build.result == 'success'"));
     t.finish();
 }
