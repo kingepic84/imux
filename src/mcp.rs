@@ -115,7 +115,7 @@ const TOOLS: [Tool; 10] = [
     Tool {
         name: "start_agent",
         title: "Start an agent",
-        about: "Start an agent program in a pane you opened that is at its shell prompt, and wait until it reports idle. The program is the user's choice: the worktree-command option, or the entry of the agent-kind option that `kind` names. If neither is set, ask the user.",
+        about: "Start an agent program in a pane you opened that is at its shell prompt, and wait until it reports idle. The program is the user's choice: without `kind`, the worktree-command option, or else Claude Code; with it, `claude` or an entry of the agent-kind option.",
         schema: r#"{"type":"object","properties":{"name":{"type":"string","description":"a lowercase letter, then lowercase letters, digits, _ and -, at most 32"},"pane":{"type":"string","description":"pane id such as %3"},"kind":{"type":"string"},"args":{"type":"array","items":{"type":"string"},"description":"arguments for the program"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"default 60"}},"required":["name","pane"],"additionalProperties":false}"#,
         reads: false,
         destroys: false,

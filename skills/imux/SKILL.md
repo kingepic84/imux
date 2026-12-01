@@ -102,11 +102,11 @@ Its timeout is in milliseconds. It ends with
 
 ## Start another agent
 
-`agent start` types the user's configured command into a pane that is at its shell prompt, and
-returns when the program reports that it is idle. You cannot choose the command: without `--kind`
-it is the user's `worktree-command`, with one it is a program from the user's `agent-kind`
-table. If the answer says no kind or an empty command, ask the user to set it; do not work around
-it by typing the program yourself. The timeout is in milliseconds.
+`agent start` types an agent's command into a pane that is at its shell prompt, and returns when
+the program reports that it is idle. You cannot choose the command: without `--kind` it is the
+user's `worktree-command`, or else Claude Code; with one it is `claude` or a program from the
+user's `agent-kind` table. If the answer refuses, tell the user; do not work around it by typing
+the program yourself. The timeout is in milliseconds.
 
 ```
 imux split-window -d -h -P -F '#{pane_id}' -c "$PWD"
@@ -128,7 +128,8 @@ imux agent wait reviewer --until idle,done,blocked,error --timeout 600
 ```
 
 The prompt text goes after the flags. `--timeout` here is in seconds and covers typing and waiting.
-Typing into agents needs the user's `agent-control` option on; if it is off, say so.
+Typing into agents needs the `agent-control` option, on unless the user turned it off; if it is
+off, say so.
 
 The answer of `--wait` is the first state the agent settles in after it started working: `idle` or
 `done` (the turn is over), `blocked` (it needs the user) or `error`. An agent that shows neither

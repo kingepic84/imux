@@ -264,11 +264,10 @@ impl Server {
                 win.layout.size_first(src.pane, kind, n, area);
             }
         }
-        let before = win.active;
         win.panes.insert(src.pane, pane);
-        win.focus(src.pane);
-        if f.has('d') {
-            win.focus(before);
+        // with -d the pane is never active, so it is not one to go back to
+        if !f.has('d') {
+            win.focus(src.pane);
         }
         self.number_windows();
         self.relayout();
@@ -430,14 +429,13 @@ impl Server {
             Some(rect) => self.spawn_pane_env(new, self.content_rect(rect), cell_px(size), dir.as_deref(), command.as_deref(), &env),
             None => Err(std::io::Error::other("the new pane has no room")),
         };
-        let before = self.sessions[at.si].windows[at.wi].active;
         let win = &mut self.sessions[at.si].windows[at.wi];
         match spawned {
             Ok(pane) => {
                 win.panes.insert(new, pane);
-                win.focus(new);
-                if f.has('d') {
-                    win.focus(before);
+                // with -d the pane is never active, so it is not one to go back to
+                if !f.has('d') {
+                    win.focus(new);
                 }
             }
             Err(e) => {

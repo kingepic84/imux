@@ -247,7 +247,7 @@ fn search_screen(pane: &Pane, text: &str, regex: bool, ignore_case: bool) -> usi
 const REMOTE: &[&str] = &[
     "list-sessions", "list-windows", "lsw", "list-panes", "lsp", "list-clients", "lsc", "has-session", "has", "display-message", "display",
     "capture-pane", "capturep", "send-keys", "send", "kill-session", "kill-window", "killw", "kill-pane", "killp", "select-window",
-    "selectw", "select-pane", "selectp", "rename-session", "rename", "rename-window", "renamew", "new-session", "new-window", "neww",
+    "selectw", "select-pane", "selectp", "last-pane", "lastp", "rename-session", "rename", "rename-window", "renamew", "new-session", "new-window", "neww",
     "split-window", "splitw", "set-environment", "setenv", "show-environment", "showenv", "set-option", "set", "set-window-option", "setw", "bind-key", "bind", "unbind-key", "unbind", "source-file",
     "source", "respawn-pane", "respawnp", "respawn-window", "respawnw", "join-pane", "joinp", "move-pane", "movep", "wait-for", "wait", "pipe-pane", "pipep", "list-keys", "lsk", "show-options", "show", "show-window-options", "showw",
     "set-hook", "show-hooks", "plugin-reload", "select-layout", "selectl", "resize-pane", "resizep", "move-window", "movew", "swap-window", "swapw",
@@ -284,6 +284,7 @@ pub fn bound_flags_fit(name: &str, args: &[String]) -> bool {
         "detach-client" | "detach" if args.iter().any(|a| a.starts_with("-t") || a.starts_with("-s")) => ("ts", "a"),
         "swap-pane" | "swapp" if args.iter().any(|a| a.starts_with("-t") || a.starts_with("-s")) => ("st", "dZ"),
         "select-pane" | "selectp" if args.iter().any(|a| a == "-t") => SELECT_PANE_FLAGS,
+        "last-pane" | "lastp" if args.iter().any(|a| a.starts_with("-t")) => ("t", ""),
         "select-layout" | "selectl" if args.iter().any(|a| a == "-t" || crate::session::layout::looks_like_layout(a)) => ("t", "En"),
         "resize-pane" | "resizep" if args.iter().any(|a| a == "-M") => ("txy", "LRUDZM"),
         "resize-pane" | "resizep" if args.iter().any(|a| a.starts_with("-t") || a.starts_with("-x") || a.starts_with("-y")) => ("txy", "LRUDZ"),
@@ -911,6 +912,7 @@ impl Server {
             "split-window" | "splitw" => self.cmd_split_window(rest, caller),
             "select-window" | "selectw" => self.select_window(rest, caller),
             "select-pane" | "selectp" => self.select_pane(rest, caller),
+            "last-pane" | "lastp" => self.cmd_last_pane(rest, caller),
             "swap-pane" | "swapp" if rest.iter().any(|a| a.starts_with("-s") || a.starts_with("-t")) => self.cmd_swap_pane(rest, caller),
             "copy-mode" if !rest.is_empty() => self.cmd_copy_mode(rest, caller),
             "select-layout" | "selectl" => self.cmd_select_layout(rest, caller),
@@ -1284,6 +1286,25 @@ impl Server {
             if let Some(p) = self.sessions[place.si].windows[place.wi].panes.get_mut(&place.pane) {
                 p.input_off = f.has('d');
             }
+        }
+        self.relayout();
+        self.dirty = true;
+        Ok(String::new())
+    }
+
+    /// `last-pane [-t window]`: back to the pane that was active before in the window.
+    fn cmd_last_pane(&mut self, args: &[String], caller: Option<PaneId>) -> Result<String, String> {
+        let f = flags("last-pane", args, "t", "")?;
+        if !f.words.is_empty() {
+            return Err("usage: last-pane [-t target-window]".to_string());
+        }
+        let place = self.resolve(f.value('t').unwrap_or(""), Kind::Window, caller)?;
+        let win = &mut self.sessions[place.si].windows[place.wi];
+        let before = win.active;
+        win.layout.unzoom();
+        win.focus_last();
+        if win.active == before {
+            return Err("last-pane: no last pane".to_string());
         }
         self.relayout();
         self.dirty = true;

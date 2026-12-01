@@ -89,6 +89,7 @@ fn q_panerun() {
     t.section("a pane that runs an agent");
     let (rc, _) = in_pane(&e, "0", &format!("{BIN} pane report-agent --source t --agent fake --state idle"));
     t.ok("the holder pane reported", rc == 0);
+    e.run(&["set", "-g", "agent-control", "off"]);
     let r = e.run(&["pane", "run", "0", "--json", "echo x"]);
     t.ok("typing into an agent pane needs agent-control", r.code == 1 && r.err.contains("\"code\":\"permission_denied\"") && r.err.contains("agent-control"));
     e.run(&["set", "-g", "agent-control", "on"]);

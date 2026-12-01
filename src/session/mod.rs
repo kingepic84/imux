@@ -149,7 +149,8 @@ pub struct Window {
     pub popup: Option<popup::Popup>,
     /// When a pane of the window last printed, and which one (`monitor-silence`).
     pub last_output: (std::time::Instant, PaneId),
-    last: Option<PaneId>,
+    /// The panes that were active before the one that is, each once, the latest last.
+    visited: Vec<PaneId>,
 }
 
 impl Window {
@@ -167,7 +168,7 @@ impl Window {
             alerts: Alerts::default(),
             popup: None,
             last_output: (std::time::Instant::now(), id),
-            last: None,
+            visited: Vec::new(),
         }
     }
 
@@ -178,7 +179,8 @@ impl Window {
 
     pub fn focus(&mut self, id: PaneId) {
         if id != self.active && self.panes.contains_key(&id) {
-            self.last = Some(self.active);
+            self.visited.retain(|&p| p != id && p != self.active);
+            self.visited.push(self.active);
             self.active = id;
         }
     }
@@ -191,8 +193,8 @@ impl Window {
         if self.active == out {
             self.active = inn;
         }
-        if self.last == Some(out) {
-            self.last = Some(inn);
+        for p in self.visited.iter_mut().filter(|p| **p == out) {
+            *p = inn;
         }
     }
 
@@ -204,15 +206,18 @@ impl Window {
         }
     }
 
+    /// Back to the pane that was active before. Of two panes that is the other one, also when it
+    /// never was active.
     pub fn focus_last(&mut self) {
-        if let Some(id) = self.last {
+        let other = || Some(self.layout.panes()).filter(|p| p.len() == 2).and_then(|p| p.into_iter().find(|&p| p != self.active));
+        if let Some(id) = self.last_pane().or_else(other) {
             self.focus(id);
         }
     }
 
     /// The pane that was active before this one, if it still exists.
     pub fn last_pane(&self) -> Option<PaneId> {
-        self.last.filter(|p| self.panes.contains_key(p))
+        self.visited.iter().rev().copied().find(|p| self.panes.contains_key(p))
     }
 
     pub fn focus_direction(&mut self, dir: Direction, area: Rect) {
@@ -221,22 +226,27 @@ impl Window {
         }
     }
 
-    /// Take a pane out of the window; focus moves to the previously focused pane, else the first.
-    /// `None` when it is the last pane.
+    /// Take a pane out of the window. When it was the active one, focus goes back to the pane that
+    /// was active before it, and so on through every close; with none that was, to the pane before
+    /// it in the layout, or else the one after. `None` when it is the last pane.
     pub fn remove(&mut self, id: PaneId) -> Option<Pane> {
+        let at = self.layout.panes().iter().position(|&p| p == id);
         if !self.layout.remove(id) {
             return None;
         }
         let pane = self.panes.remove(&id);
-        if self.last == Some(id) {
-            self.last = None;
-        }
+        self.visited.retain(|&p| p != id);
         if self.active == id {
-            self.active = self
-                .last
-                .take()
-                .filter(|p| self.panes.contains_key(p))
-                .unwrap_or_else(|| self.layout.panes()[0]);
+            self.active = match self.last_pane() {
+                Some(before) => {
+                    self.visited.retain(|&p| p != before);
+                    before
+                }
+                None => {
+                    let order = self.layout.panes();
+                    order[at.map_or(0, |at| at.saturating_sub(1)).min(order.len() - 1)]
+                }
+            };
         }
         pane
     }

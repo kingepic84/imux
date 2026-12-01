@@ -32,9 +32,15 @@ pub const TIMEOUT_MAX_MS: u64 = 300_000;
 const ARGS_MAX: usize = 64;
 const ARGS_BYTES: usize = 8192;
 
-/// The program the `agent-kind` table (`name=program ...`) gives `kind`.
+/// The kind that is there without being listed, and the one started when no kind is given and
+/// `worktree-command` is empty.
+const DEFAULT_KIND: &str = "claude";
+
+/// The program the `agent-kind` table (`name=program ...`) gives `kind`. The table need not list
+/// the default kind, whose program has its name; an entry for it takes that program's place.
 pub fn kind_program(table: &str, kind: &str) -> Option<String> {
-    table.split_whitespace().filter_map(|entry| entry.split_once('=')).find(|(name, _)| *name == kind).map(|(_, program)| program.to_string())
+    let listed = table.split_whitespace().filter_map(|entry| entry.split_once('=')).find(|(name, _)| *name == kind).map(|(_, program)| program);
+    listed.or_else(|| (kind == DEFAULT_KIND).then_some(DEFAULT_KIND)).map(str::to_string)
 }
 
 /// A pane an agent is being started in.
@@ -75,11 +81,9 @@ impl Server {
             Some(q) => q,
             None => return Err(bad("the pane shell is not one imux can quote for (see shell-syntax), so no arguments can be passed")),
         };
+        let command = self.options.text("worktree-command").trim().to_string();
+        let kind = if kind.is_empty() && command.is_empty() { DEFAULT_KIND } else { kind.as_str() };
         let program = if kind.is_empty() {
-            let command = self.options.text("worktree-command").trim().to_string();
-            if command.is_empty() {
-                return Err(bad("no kind given and worktree-command is empty: set it, or name a kind from agent-kind"));
-            }
             command
         } else {
             if !agent::valid_name(kind) {

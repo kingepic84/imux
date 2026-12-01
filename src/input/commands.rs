@@ -563,10 +563,16 @@ pub fn is_exact(name: &str) -> bool {
     crate::server::knows_exact(name) || !typed_words(&[name.to_string()]).is_err_and(|e| e.starts_with("unknown command"))
 }
 
-/// A command name that is not one imux has, but is the start of exactly one long name (tmux
-/// accepts such prefixes: `show-option` for `show-options`). `Ok(None)` for a name imux has, or
-/// one that is no prefix of anything; an error when several names start with it.
+/// Names that configuration files use for a command of imux's, and the command each one is.
+const OTHER_NAMES: [(&str, &str); 1] = [("split-pane", "split-window")];
+
+/// A command name that is not one imux has, but is another name of one, or the start of exactly one
+/// long name (tmux accepts such prefixes: `show-option` for `show-options`). `Ok(None)` for a name
+/// imux has, or one that is neither; an error when several names start with it.
 pub fn resolve_prefix(name: &str) -> Result<Option<&'static str>, String> {
+    if let Some((_, command)) = OTHER_NAMES.iter().find(|(other, _)| *other == name) {
+        return Ok(Some(command));
+    }
     if name.len() < 3 || !name.starts_with(|c: char| c.is_ascii_alphabetic()) || is_exact(name) {
         return Ok(None);
     }
@@ -835,6 +841,16 @@ mod tests {
 
     fn ok(line: &str) -> Command {
         parse(line).unwrap().unwrap()
+    }
+
+    #[test]
+    fn split_pane_is_split_window_by_another_name() {
+        assert_eq!(resolve_prefix("split-pane"), Ok(Some("split-window")));
+        for flags in ["", " -h", " -v", " -h -c /tmp"] {
+            assert_eq!(ok(&format!("split-pane{flags}")), ok(&format!("split-window{flags}")), "{flags}");
+        }
+        let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(parse_words(&words("split-pane -d -l 5")).unwrap(), parse_words(&words("split-window -d -l 5")).unwrap(), "also with the flags only the server reads");
     }
 
     #[test]

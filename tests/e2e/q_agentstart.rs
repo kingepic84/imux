@@ -119,11 +119,13 @@ fn q_agentstart() {
     let r = e.run(&["agent", "start", "t1", "--pane", &p4, "--timeout", "x"]);
     t.ok("a timeout that is not a number is a usage error", r.code == 2);
     e.run(&["set", "-g", "worktree-command", ""]);
+    e.run(&["set", "-g", "restore-commands", "fake_agent.sh"]);
     let r = e.run(&["agent", "start", "empty", "--pane", &p4, "--json"]);
     t.ok(
-        "no kind and an empty worktree-command is invalid_argument",
-        r.code == 1 && r.err.contains("\"code\":\"invalid_argument\"") && r.err.contains("worktree-command"),
+        "no kind and an empty worktree-command is the kind claude, held to restore-commands like any",
+        r.code == 1 && r.err.contains("\"code\":\"permission_denied\"") && r.err.contains("kind claude"),
     );
+    e.run(&["set", "-g", "restore-commands", "claude fake_agent.sh"]);
     e.run(&["set", "-g", "worktree-command", "fake_agent.sh"]);
     e.run(&["set", "-g", "agent-control", "off"]);
     let r = e.run(&["agent", "start", "nocontrol", "--pane", &p4, "--json"]);

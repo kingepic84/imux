@@ -150,7 +150,7 @@ const DEFS: &[Def] = &[
     Def { name: "spawned-panes-max", kind: Kind::Num(1, 256), default: "16" },
     Def { name: "pane-min-width", kind: Kind::Num(1, 500), default: "20" },
     Def { name: "pane-min-height", kind: Kind::Num(1, 200), default: "5" },
-    Def { name: "agent-control", kind: Kind::Bool, default: "off" },
+    Def { name: "agent-control", kind: Kind::Bool, default: "on" },
     Def {
         name: "update-environment",
         kind: Kind::Str,

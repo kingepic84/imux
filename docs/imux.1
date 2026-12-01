@@ -1542,6 +1542,11 @@ for
 .BR show\-options ),
 at least three letters; a command alias is looked up first, and a start of several names is an
 error that lists them.
+.B split\-pane
+is another name of
+.BR split\-window .
+When the active pane closes, the pane that was active before it becomes the active one, and so on
+through every close; where none was, the pane before it in the layout does, or else the one after.
 .B \-e
 (any number, up to 32) adds a variable to the program's environment; a name must be letters, digits
 and underscores, a name starting with
@@ -3107,10 +3112,10 @@ It is typed as a paste (inside the paste markers when the program there asked fo
 breaks as Enter, no escape or other control character), at most 8 KiB; the text
 .B \-
 is read from the standard input.
-Off unless
+Refused while
 .B agent\-control
-is on.
-Refused when the pane has no agent record, is dead, or the agent is
+is off (it is on by default).
+Also refused when the pane has no agent record, is dead, or the agent is
 .B blocked
 (the text would be taken as the answer to its question), and as
 .I agent_not_running
@@ -3264,15 +3269,23 @@ Start an agent program in a pane that is at its shell prompt, give it
 .IR name ,
 and wait until it reports.
 Needs
-.B agent\-control
-on.
+.BR agent\-control ,
+which is on by default.
 The command typed is never the caller's: without
 .B \-\-kind
 it is the option
-.B worktree\-command
-(an error while that is empty), and with one it is the program the option
+.BR worktree\-command ,
+or while that is empty the kind
+.BR claude ;
+with one it is the program the option
 .B agent\-kind
-lists for that kind, which must also be in
+lists for that kind.
+The kind
+.B claude
+needs no entry (its program is
+.BR claude ;
+an entry for it takes its place).
+The program of a kind must also be in
 .BR restore\-commands .
 The words after
 .B \-\-
@@ -5372,7 +5385,8 @@ let scripts type into the panes of agents with
 .B "imux agent prompt"
 and start them with
 .B "imux agent start"
-(off)
+(on; a program in a pane is still held by
+.BR command\-from\-panes )
 .TP
 .B agent\-stall\-time
 seconds (1 to 300, default 5) an agent may show neither
@@ -5391,9 +5405,9 @@ entries, the agents
 .B "imux agent start \-\-kind"
 may run: the kind is named like an agent, the program a plain command name that is also in
 .BR restore\-commands .
-Empty by default (then only
-.B worktree\-command
-can be started)
+Empty by default (then
+.B claude
+is the one kind there is)
 .TP
 .B update\-environment
 space separated variable names (default

@@ -106,6 +106,7 @@ fn f_events() {
     e.run(&["send-keys", "-t", &format!("%{ap}"), &p(&agent_sh), "Enter"]);
     t.ok("the fake agent is up", wait(10, &|| e.path("agent.ready").exists()));
     t.ok("its state is known", wait(10, &|| e.out(&["agent", "get", &ap]).contains("state: idle")));
+    e.run(&["set-option", "-g", "agent-control", "off"]);
     let r = e.run(&["agent", "prompt", &ap, "hello"]);
     t.ok("refused while agent-control is off", r.all().contains("agent-control") && !e.path("agent.got").exists());
     e.run(&["set-option", "-g", "agent-control", "on"]);
