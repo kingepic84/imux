@@ -2119,12 +2119,17 @@ impl Server {
     }
 
     /// A `working` or `blocked` record lives while the program runs: drop it once the pane's
-    /// foreground process is the shell again (killed, crashed, or left without saying so).
+    /// foreground process is the shell again (killed, crashed, or left without saying so). An
+    /// `idle` one goes then too, when nothing is left of the program that reported it (F-AG1:
+    /// a prompt sent to such a record would be typed at the shell, which runs it).
     fn expire_agents(&mut self) {
         let mut changed = false;
         let mut ended = Vec::new();
         for (id, pane) in self.sessions.iter_mut().flat_map(|s| s.windows.iter_mut()).flat_map(|w| w.panes.iter_mut()) {
             if pane.agent.is_some() && proc::foreground_pid(pane.pty.master.as_fd()) == Some(pane.pty.child.as_raw()) {
+                if names::reporter_gone(pane) {
+                    changed |= agent::reporter_ended(&mut pane.agent);
+                }
                 changed |= agent::program_ended(&mut pane.agent);
                 changed |= agent::drop_resume(&mut pane.agent);
                 ended.push(*id);
@@ -2262,6 +2267,7 @@ impl Server {
                     }
                     if self.pane_mut(id).is_some_and(|p| agent::apply(&mut p.agent, report, Instant::now())) {
                         self.dirty = true;
+                        self.note_reporter(id, None);
                         self.adopt_pending_name(id);
                         self.adopt_session(id);
                     }

@@ -304,6 +304,10 @@ impl Server {
             agent::apply_reported(&mut pane.agent, report, &args.source, args.seq, resume, Instant::now())
         };
         self.dirty = true;
+        if applied == Reported::Applied {
+            let command = self.clients.get(&client).and_then(|c| c.peer);
+            self.note_reporter(args.pane, command);
+        }
         self.adopt_pending_name(args.pane);
         self.adopt_session(args.pane);
         self.check_waiters();
@@ -363,6 +367,11 @@ impl Server {
             return Err(tag("not_ready", &format!("pane {} is dead", args.pane)));
         }
         let record = pane.agent.as_ref().ok_or_else(|| tag("agent_not_running", &format!("pane {} has no agent record", args.pane)))?;
+        // F-AG1: a record that outlived its program (a `done` one stays to be seen) is not prompted:
+        // the text would go to the shell, and run there.
+        if super::names::reporter_gone(pane) {
+            return Err(tag("agent_not_running", &format!("pane {}: the program that reported there has ended", args.pane)));
+        }
         if record.state == State::Blocked {
             return Err(tag("agent_blocked", &format!("pane {} is blocked on a permission prompt: answer that first, the text would be taken as the answer", args.pane)));
         }

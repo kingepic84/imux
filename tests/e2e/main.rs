@@ -75,6 +75,7 @@ mod q_copymodeflags;
 mod q_allbut;
 mod q_restoreresume;
 mod q_borderlines;
+mod q_agentgone;
 mod q_agentstart;
 mod q_startname;
 mod q_restartserver;

@@ -23,7 +23,8 @@ printf '\033]7501;state=idle:app=claude-code\033\\'
 imux pane report-agent --source claude-hook --agent claude-code --state idle -- claude ${id:+--resume "$id"}
 echo "claude is up ${id:-new}"
 while IFS= read -r line; do
-  [ "$line" != leave ] || exit 0
+  # leaves a finished report behind, which stays after it
+  [ "$line" != leave ] || { printf '\033]7501;state=done:app=claude-code\033\\'; read -r line; exit 0; }
   title "$line"
   echo "titled $line"
 done
@@ -104,6 +105,8 @@ fn q_sessionstale() {
     t.ok("what runs after a failed resume does not get them", !record(&e, &gone).contains("agent_session"));
     t.ok("nor a session started with another id", {
         enter(&e, &gone, "leave");
+        enter(&e, &gone, "bye");
+        assert!(e.ready(&gone, Duration::from_millis(500)));
         start(&e, &gone, "RESUME=elsewhere claude", "elsewhere");
         !record(&e, &gone).contains("agent_session")
     });
@@ -124,8 +127,10 @@ fn q_sessionstale() {
     t.ok("but a said name stays", record(&e, &resumed).lines().any(|l| l == "agent_session: said by the hook"));
 
     t.section("a new run in the same pane");
-    // it ends without clearing its record, as one that was killed does, or one with titles off
+    // it ends without clearing its record, which stays to be seen when it says it is done
     enter(&e, &resumed, "leave");
+    assert!(has(&e, &resumed, "state: done"));
+    enter(&e, &resumed, "bye");
     assert!(e.ready(&resumed, Duration::from_millis(500)));
     assert!(record(&e, &resumed).contains("agent_session: said by the hook"), "the record is still there: {}", record(&e, &resumed));
     e.run(&["agent", "name", resumed.trim_start_matches('%'), "boss"]);

@@ -34,6 +34,10 @@ pub struct AgentRecord {
     pub seen_by: HashSet<usize>,
     /// Who made the last change: `OSC_SOURCE`, or the `--source` of a socket report.
     pub source: String,
+    /// The process group that was in front of the pane when that change came: the program the
+    /// record is about, which is over once nothing is left of the group. None when the report was
+    /// itself the command in front (`pane report-agent` typed at a prompt), which ties it to nothing.
+    pub group: Option<i32>,
     /// Highest `--seq` accepted from each socket source; older ones are stale.
     pub seqs: HashMap<String, u64>,
     /// The command that brings the program back after a restart, as reported (and validated).
@@ -186,6 +190,7 @@ fn put(slot: &mut Option<AgentRecord>, report: Report, source: &str, now: Instan
         since,
         seen_by,
         source: source.to_string(),
+        group: None,
         seqs,
         resume: resume.or(kept),
         name: kept_name,
@@ -274,6 +279,16 @@ pub fn validate_resume(argv: &[String], allowed: &[String]) -> Result<(), String
 /// The shell is showing a prompt: whatever was running is over. `done` and `error` stay.
 pub fn prompt_started(slot: &mut Option<AgentRecord>) -> bool {
     if slot.as_ref().is_some_and(|r| matches!(r.state, State::Working | State::Blocked | State::Idle)) {
+        *slot = None;
+        return true;
+    }
+    false
+}
+
+/// The program that reported is over: an `idle` record goes with it, so that nothing is shown, or
+/// prompted, that no longer runs. `done` and `error` stay to be seen.
+pub fn reporter_ended(slot: &mut Option<AgentRecord>) -> bool {
+    if slot.as_ref().is_some_and(|r| r.state == State::Idle) {
         *slot = None;
         return true;
     }
@@ -427,6 +442,16 @@ mod tests {
             let mut slot = None;
             apply(&mut slot, report(state), Instant::now());
             assert_eq!(prompt_started(&mut slot), gone, "{state:?}");
+            assert_eq!(slot.is_none(), gone, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_reporter_that_is_over_takes_an_idle_record_with_it() {
+        for (state, gone) in [(State::Idle, true), (State::Done, false), (State::Error, false)] {
+            let mut slot = None;
+            apply(&mut slot, report(state), Instant::now());
+            assert_eq!(reporter_ended(&mut slot), gone, "{state:?}");
             assert_eq!(slot.is_none(), gone, "{state:?}");
         }
     }

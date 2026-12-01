@@ -5,6 +5,7 @@ pub mod dither;
 pub mod iterm;
 pub mod kitty;
 pub mod overlay;
+mod preview;
 pub mod quad;
 pub mod scaled;
 pub mod sixel;

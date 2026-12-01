@@ -64,6 +64,13 @@ fn front(pane: &Pane) -> i32 {
     crate::tty::proc::foreground_pid(pane.pty.master.as_fd()).unwrap_or(pane.pty.child.as_raw())
 }
 
+/// Whether the program that a pane's record is about is over. The pane's own process is never said
+/// to be: the pane ends with it.
+pub(super) fn reporter_gone(pane: &Pane) -> bool {
+    let group = pane.agent.as_ref().and_then(|r| r.group);
+    group.is_some_and(|group| group != pane.pty.child.as_raw() && crate::tty::proc::group_gone(group))
+}
+
 impl Server {
     /// The pane whose agent has this name.
     pub(super) fn pane_named(&self, name: &str) -> Option<PaneId> {
@@ -218,6 +225,19 @@ impl Server {
             && agent::title_session(record, &name)
         {
             self.dirty = true;
+        }
+    }
+
+    /// Remember which program a report that was just applied came from: the process group in front
+    /// of the pane. `command` is the process that sent a socket report; when it is itself in front,
+    /// it was typed at a prompt and is over as soon as it has spoken, so the record is tied to
+    /// nothing.
+    pub(super) fn note_reporter(&mut self, id: PaneId, command: Option<i32>) {
+        let Some(place) = self.place_of_pane(id) else { return };
+        let Some(pane) = self.sessions[place.si].windows[place.wi].panes.get_mut(&id) else { return };
+        let now = front(pane);
+        if let Some(record) = pane.agent.as_mut() {
+            record.group = Some(now).filter(|group| command != Some(*group));
         }
     }
 

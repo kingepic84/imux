@@ -16,6 +16,12 @@ pub fn foreground_pid(master: BorrowedFd<'_>) -> Option<i32> {
     (pgid > 0).then_some(pgid)
 }
 
+/// Whether nothing is left of the process group `group`. A group that cannot be asked about (it
+/// belongs to someone else, say) is not gone.
+pub fn group_gone(group: i32) -> bool {
+    group > 1 && matches!(nix::sys::signal::killpg(nix::unistd::Pid::from_raw(group), None), Err(nix::errno::Errno::ESRCH))
+}
+
 /// File name of the executable behind `pid`, e.g. `zsh` or `node`.
 #[cfg(target_os = "macos")]
 pub fn command_name(pid: i32) -> Option<String> {

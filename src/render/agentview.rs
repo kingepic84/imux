@@ -129,8 +129,8 @@ fn text_at(screen: &mut Screen, x: usize, y: usize, limit: usize, text: &str, st
 }
 
 /// Draw the panel; `rows` is the whole list, `selected` an index into it. `preview_lines` rows are
-/// set aside for the selected pane's text (0: none), of which `preview` is the last part. The
-/// cursor is hidden.
+/// set aside for the selected pane's text (0: none), of which `preview` is the last part, fitted to
+/// the width (see `preview`): the last rows that fit show. The cursor is hidden.
 pub fn draw(screen: &mut Screen, shape: Shape, title: &str, rows: &[Row], selected: usize, preview_lines: usize, preview: &[String]) {
     let g = geometry(shape, screen.cols, screen.rows, rows.len(), selected, preview_lines);
     let border = Style { fg: BLUE, bg: BAR, attrs: 0 };
@@ -159,8 +159,9 @@ pub fn draw(screen: &mut Screen, shape: Shape, title: &str, rows: &[Row], select
             Some(x) => (p.y..p.y + p.h).for_each(|y| put(screen, x, y, '│', border)),
             None => (p.x..p.x + p.w).for_each(|x| put(screen, x, p.y - 1, '─', border)),
         }
-        let skip = preview.len().saturating_sub(p.h);
-        for (i, line) in preview.iter().skip(skip).enumerate() {
+        let lines = crate::render::preview::rows(preview, p.w.saturating_sub(1));
+        let skip = lines.len().saturating_sub(p.h);
+        for (i, line) in lines.iter().skip(skip).enumerate() {
             text_at(screen, p.x + 1, p.y + i, p.x + p.w, line, dim);
         }
     }
@@ -320,6 +321,16 @@ mod tests {
         assert_eq!(hit(&g, 2, g.list.x + 2, g.list.y + 5), Hit::Border);
         assert_eq!(hit(&g, 50, 0, 0), Hit::Outside);
         assert_eq!(hit(&g, 50, g.frame.x, g.frame.y), Hit::Border);
+    }
+
+    #[test]
+    fn the_preview_shows_the_end_of_a_line_wider_than_it() {
+        let mut s = screen(100, 30);
+        let long = format!("{} the very end", "word ".repeat(30));
+        draw(&mut s, OVERLAY, "agents", &[row("ABC-1", "working")], 0, 6, &[long]);
+        let p = geometry(OVERLAY, 100, 30, 1, 0, 6).preview.unwrap();
+        let shown: String = (p.y..p.y + p.h).map(|y| line(&s, y)).collect();
+        assert!(shown.contains("the very end"), "{shown}");
     }
 
     #[test]

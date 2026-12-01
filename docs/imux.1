@@ -3112,7 +3112,10 @@ Off unless
 is on.
 Refused when the pane has no agent record, is dead, or the agent is
 .B blocked
-(the text would be taken as the answer to its question).
+(the text would be taken as the answer to its question), and as
+.I agent_not_running
+when the program that reported has ended and left its record behind (the text would be typed at
+the shell, which would run it).
 A program in a pane may only do it when
 .B command\-from\-panes
 is on too, or is
@@ -3627,6 +3630,11 @@ size of the overlay in percent of the screen (70 and 60)
 .TQ
 .B agent\-panel\-preview\-lines
 whether to show the selected pane's last lines, and how many rows (8).
+A line wider than the preview goes on in the rows under it, and the last rows that fit show.
+A wider table drawn with box characters is narrowed instead: its columns share the width, a cell
+over several lines flows anew in as many, text that does not fit ends in an ellipsis, and the table
+keeps its shape.
+A rule is cut, and so is a table with more columns than fit.
 Of a Claude Code pane they are the last lines of its output: its input box with the status lines
 under it, the spinner above it, and the lines that say when a turn ended are left out, so that
 what the agent said is what shows.
@@ -4785,6 +4793,15 @@ except that
 and
 .B error
 stay.
+The same goes for a report made with
+.BR "imux pane report\-agent" :
+once the shell is in front again and nothing is left of the program that was in front when it
+reported, the record goes, unless it is
+.B done
+or
+.BR error .
+A report whose command was itself in front, as when you type it at a prompt, is tied to no
+program.
 A report that is too long or has bad base64, control characters, an unknown state or a malformed
 id is ignored as a whole.
 .PP
