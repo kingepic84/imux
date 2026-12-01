@@ -22,6 +22,8 @@ use crate::tty::proc;
 const MAX_SOURCE: usize = 80;
 const MAX_AGENT: usize = 32;
 const MAX_MESSAGE: usize = 2048;
+/// What Claude Code reports (state blocked, kind permission) while it asks whether to trust a folder.
+const TRUST_MESSAGE: &str = "trust this folder";
 
 /// A client that is holding its connection open until a pane's agent reaches a state.
 pub struct Waiter {
@@ -429,6 +431,39 @@ impl Server {
         let bytes = prompt_payload(text, found.term.grid.modes.bracketed_paste).map_err(|e| tag("invalid_argument", &e))?;
         found.pty.write_typed(&bytes).map_err(|e| format!("pane run: {e}"))?;
         log::info(&format!("pane run: {} bytes typed into pane {id}", text.len()));
+        Ok("sent\n".to_string())
+    }
+
+    /// `api-agent-trust PANE`: say yes to the question Claude Code asks about a folder it has not
+    /// seen, with the option `agent-auto-trust` on and only while the agent itself reports that
+    /// question (blocked, kind permission, the message `TRUST_MESSAGE`): the screen is not read.
+    /// The keys are the move to "Yes" and Enter, which that menu takes.
+    pub(super) fn agent_trust(&mut self, rest: &[String]) -> Result<String, String> {
+        let [pane] = rest else { return Err(tag("invalid_argument", "usage: api-agent-trust pane")) };
+        let id = pane.trim_start_matches('%').parse::<PaneId>().map_err(|_| tag("invalid_argument", &format!("{pane:?} is not a pane number")))?;
+        if !self.options.flag("agent-auto-trust") {
+            return Err(tag("permission_denied", "agent trust is off: set agent-auto-trust on to let scripts trust a folder for you"));
+        }
+        if !self.options.flag("agent-control") {
+            return Err(tag("permission_denied", "agent trust is off: set agent-control on to let scripts type into agent panes"));
+        }
+        let found = self.pane_by_id(id).ok_or_else(|| tag("not_found", &format!("no pane {id}")))?;
+        if found.dead.is_some() {
+            return Err(tag("not_ready", &format!("pane {id} is dead")));
+        }
+        let record = found.agent.as_ref().ok_or_else(|| tag("agent_not_running", &format!("pane {id} has no agent record")))?;
+        if super::names::reporter_gone(found) {
+            return Err(tag("agent_not_running", &format!("pane {id}: the program that reported there has ended")));
+        }
+        let asking = record.state == State::Blocked
+            && record.kind == Some(crate::term::status::Kind::Permission)
+            && record.app.as_deref() == Some("claude-code")
+            && record.msg.as_deref() == Some(TRUST_MESSAGE);
+        if !asking {
+            return Err(tag("not_ready", &format!("pane {id} is not asking whether to trust a folder")));
+        }
+        found.pty.write_typed(b"\x1b[B\r").map_err(|e| format!("agent trust: {e}"))?;
+        log::info(&format!("agent trust: pane {id} was told to trust its folder"));
         Ok("sent\n".to_string())
     }
 

@@ -100,7 +100,7 @@ pub fn needs(command: &str) -> Need {
         | "list-keys" | "lsk" | "show-options" | "show" | "show-window-options" | "showw" | "show-environment" | "showenv" | "show-hooks"
         | "display-message" | "display" | "wait-for" | "wait" | "api-agent-list" | "api-agent-resolve" | "api-seq" => Need::Free,
         "capture-pane" | "capturep" | "api-agent-get" | "api-pane-wait" =>Need::Perm(Perm::ReadPanes),
-        "send-keys" | "send" | "api-pane-run" => Need::Perm(Perm::SendKeys),
+        "send-keys" | "send" | "api-pane-run" | "api-agent-trust" => Need::Perm(Perm::SendKeys),
         "set-option" | "set" | "set-window-option" | "setw" | "bind-key" | "bind" | "unbind-key" | "unbind" | "source-file" | "source"
         | "set-hook" | "set-environment" | "setenv" => Need::Perm(Perm::SetOptions),
         "plugin-reload" | "pipe-pane" | "pipep" | "run-shell" | "run" | "if-shell" | "if" | "display-menu" | "menu" | "display-popup" | "popup" => Need::Never,

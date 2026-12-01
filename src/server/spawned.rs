@@ -197,12 +197,12 @@ impl Server {
                     None => Err(crate::errcode::tag("invalid_argument", "usage: api-pane-wait pane ...")),
                 }
             }
-            "api-pane-run" => {
+            "api-pane-run" | "api-agent-trust" => {
                 let id = rest.first().and_then(|p| p.trim_start_matches('%').parse::<PaneId>().ok());
                 match id {
                     Some(id) if self.in_subtree(me, id, true) => Ok(same()),
                     Some(id) => Err(crate::errcode::tag("permission_denied", &self.outside(name, id))),
-                    None => Err(crate::errcode::tag("invalid_argument", "usage: api-pane-run pane text")),
+                    None => Err(crate::errcode::tag("invalid_argument", &format!("usage: {name} pane ..."))),
                 }
             }
             "kill-window" | "killw" => {

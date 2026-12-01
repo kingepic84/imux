@@ -20,7 +20,7 @@ const STATES: [&str; 5] = ["idle", "working", "done", "blocked", "error"];
 
 /// The words of the groups that have sub-commands of ours; a first word `agent` with any other
 /// second word is the server's agent-panel command.
-pub const AGENT_WORDS: [&str; 8] = ["list", "get", "wait", "prompt", "read", "name", "session", "start"];
+pub const AGENT_WORDS: [&str; 9] = ["list", "get", "wait", "prompt", "read", "name", "session", "start", "trust"];
 
 /// Words of imux's own that take no flags and are also the name of a command the server runs
 /// (`list-keys -T prefix`): with anything the tree does not take, the server's command of that
@@ -38,6 +38,7 @@ const USAGES: &[(&str, &str)] = &[
     ("agent prompt", "usage: imux agent prompt pane [--wait [--timeout seconds]] [--json] [--] text...  (text - reads standard input)"),
     ("agent read", "usage: imux agent read pane [--lines n] [--ansi] [--json]"),
     ("agent name", "usage: imux agent name pane (name | --clear) [--json]"),
+    ("agent trust", "usage: imux agent trust pane [--json]"),
     (
         "agent start",
         "usage: imux agent start name [--kind kind] [--pane pane] [--timeout ms] [--json] [-- arg...]",
@@ -295,6 +296,13 @@ pub fn name_command() -> Command {
         .group(ArgGroup::new("what").args(["name", "clear"]).required(true).multiple(false))
 }
 
+pub fn trust_command() -> Command {
+    Command::new("trust")
+        .about("say yes to the question Claude Code asks about trusting a folder, when the option agent-auto-trust is on; only while the agent reports that question")
+        .arg(pane_arg().required(true))
+        .arg(json_arg())
+}
+
 pub fn session_command() -> Command {
     Command::new("session")
         .about("give the agent in a pane the name of the program's own session, for one that does not put it in its terminal title; agent get shows it with the one before")
@@ -358,7 +366,7 @@ pub fn agent_ref_index(words: &[String]) -> Option<usize> {
         return None;
     }
     let valued: &[&str] = match verb.as_str() {
-        "get" | "name" => &[],
+        "get" | "name" | "trust" => &[],
         "wait" => &["--until", "--timeout"],
         "prompt" => &["--timeout"],
         "read" => &["--lines"],
@@ -600,7 +608,8 @@ pub fn tree() -> Command {
                 .subcommand(read_command())
                 .subcommand(name_command())
                 .subcommand(session_command())
-                .subcommand(start_command()),
+                .subcommand(start_command())
+                .subcommand(trust_command()),
         )
         .subcommand(
             Command::new("pane")
@@ -727,7 +736,7 @@ pub fn parse_leaf(cmd: Command, words: &[String]) -> Result<ArgMatches, String> 
     cmd.try_get_matches_from(all.clone()).map_err(|e| {
         let group = match name.as_str() {
             "report-agent" | "release-agent" | "run" | "wait-output" => "pane ",
-            "wait" | "prompt" | "read" | "name" | "start" => "agent ",
+            "wait" | "prompt" | "read" | "name" | "start" | "trust" => "agent ",
             _ => "",
         };
         let mut shown = vec![];

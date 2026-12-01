@@ -3211,6 +3211,33 @@ which a plugin may run with
 .B "api\-agent\-resolve name"
 (look only) turns a name into a pane number.
 .TP
+.B "imux agent trust pane [\-\-json]"
+Say yes to the question Claude Code asks when it starts in a folder it has not seen (whether to
+trust it), by pressing Down and Enter.
+Refused unless the option
+.B agent\-auto\-trust
+is on (it is off by default) and
+.B agent\-control
+is on, and only while the agent itself reports that question (state
+.BR blocked ,
+kind
+.BR permission ,
+message
+.IR "trust this folder" ):
+the screen is not read, and any other question, or an agent that asks nothing, is
+.IR not_ready .
+It prints
+.B sent
+once the keys are written; the agent reports a new state when it goes on.
+A program in a pane may only do it, like
+.BR send\-keys ,
+in a pane it spawned (see
+.BR "Who may run commands" ).
+Underneath it is the socket command
+.BR "api\-agent\-trust pane" ,
+which a plugin may run with
+.BR send\-keys .
+.TP
 .B "imux agent session pane (name | \-\-clear) [\-\-json]"
 Tell imux the name of the program's own session in a pane, or with
 .B \-\-clear
@@ -3522,9 +3549,11 @@ Its tools are
 .BR read ,
 .BR open ,
 .BR run ,
+.BR send_keys ,
 .BR wait_output ,
 .BR close ,
 .BR start_agent ,
+.BR trust_agent ,
 .BR prompt_agent ,
 .B wait_agent
 and
@@ -3541,6 +3570,14 @@ and the other limits apply, and a refusal carries the same error code.
 never moves the focus, a command and a prompt are passed on the standard input and so are never
 read as flags, and what a pane shows is returned without control characters.
 It is data from the program in the pane, as everywhere.
+.B send_keys
+types literal text and presses named keys (Escape, C-o, Enter) in a pane, for an editor or another program that reads single keys; it does not press Enter by itself and refuses an agent that is
+.BR blocked ,
+whose question the keys would answer.
+.B trust_agent
+runs
+.B "imux agent trust"
+and waits until the agent goes on.
 Of a Claude Code pane the tools return the output alone, as the agent panel's preview does (see
 .BR agent\-panel\-preview ),
 so a few lines are lines of the reply;
@@ -5388,6 +5425,14 @@ and start them with
 (on; a program in a pane is still held by
 .BR command\-from\-panes )
 .TP
+.B agent\-auto\-trust
+let scripts answer Claude Code's question whether to trust a folder with
+.B "imux agent trust"
+and the plugin's tool
+.B trust_agent
+(off; it also needs
+.BR agent\-control )
+.TP
 .B agent\-stall\-time
 seconds (1 to 300, default 5) an agent may show neither
 .B working
@@ -5830,6 +5875,11 @@ and a few dozen more), are accepted by
 .BR set ,
 do nothing and are not listed by
 .BR show\-options .
+Asked for by name, one answers what was set, or else what tmux shows for it when that does not
+depend on the machine (so a program that reads
+.B allow\-rename
+at its start gets
+.BR off ).
 An array option may carry an index
 .RB ( user\-keys[0] ).
 .B imux check\-config
@@ -5875,11 +5925,6 @@ A link to the
 .B imux
 program, in a directory of mode 0700 owned by you, made by the server when it starts a pane with
 .B tmux\-compat
-Asked for by name, one answers what was set, or else what tmux shows for it when that does not
-depend on the machine (so a program that reads
-.B allow\-rename
-at its start gets
-.BR off ).
 on; a file or directory in its place is left alone and the pane gets no link.
 .TP
 .I ~/.local/state/imux/autosave.imux

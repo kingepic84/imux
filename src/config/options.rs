@@ -151,6 +151,7 @@ const DEFS: &[Def] = &[
     Def { name: "pane-min-width", kind: Kind::Num(1, 500), default: "20" },
     Def { name: "pane-min-height", kind: Kind::Num(1, 200), default: "5" },
     Def { name: "agent-control", kind: Kind::Bool, default: "on" },
+    Def { name: "agent-auto-trust", kind: Kind::Bool, default: "off" },
     Def {
         name: "update-environment",
         kind: Kind::Str,
@@ -354,7 +355,6 @@ const ACCEPTED_AND_IGNORED: &[&str] = &[
     "xterm-keys",
 ];
 
-/// tmux spells some option names with "colour"; imux spells them "color" and still accepts the old
 /// What tmux 3.5a shows for an accepted option nobody has set (the ones whose value does not
 /// depend on the machine). A program that reads one, as a file manager does `allow-rename` to
 /// decide whether it may set the title, gets this and not an error.
@@ -399,6 +399,7 @@ const IGNORED_DEFAULTS: &[(&str, &str)] = &[
     ("xterm-keys", "on"),
 ];
 
+/// tmux spells some option names with "colour"; imux spells them "color" and still accepts the old
 /// spelling. A user option (`@name`) is never rewritten.
 fn canonical(name: &str) -> std::borrow::Cow<'_, str> {
     if !name.starts_with('@') && name.contains("colour") {
@@ -437,9 +438,9 @@ pub struct Options {
     user: BTreeMap<String, UserOption>,
     /// `status-format[0..5]`: the text of whole status rows, unset until given.
     status_format: [Option<String>; STATUS_FORMATS],
-}
     /// What `set` gave the options that are accepted and ignored, so reading one back says it.
     ignored: BTreeMap<String, String>,
+}
 
 /// Rows `status-format` has (the most rows a status bar can have).
 pub const STATUS_FORMATS: usize = 5;
@@ -625,7 +626,6 @@ impl Options {
         }
         let name = &*canonical(name);
         if name.starts_with('@') || accepted_and_ignored(name) {
-            return Ok(Set::Ignored);
             // an array element (`user-keys[1]`) is not kept
             if !name.contains('[') && ACCEPTED_AND_IGNORED.contains(&name) {
                 match value {
@@ -639,6 +639,7 @@ impl Options {
                     }
                 }
             }
+            return Ok(Set::Ignored);
         }
         let entry = self.entries.get_mut(name).ok_or_else(|| format!("unknown option: {name}"))?;
         let text = match (value, append, &entry.value) {
@@ -666,7 +667,6 @@ impl Options {
         self.entries.get(&*canonical(name)).map(|e| e.text.as_str())
     }
 
-    /// Whether a `set` has given the option a value (`set -o` leaves such an option alone).
     /// The value of an option that is accepted and ignored: what `set` gave it, else what tmux
     /// shows for it, if that is known.
     pub fn ignored_value(&self, name: &str) -> Option<String> {
@@ -674,6 +674,7 @@ impl Options {
         self.ignored.get(name).cloned().or_else(|| IGNORED_DEFAULTS.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
     }
 
+    /// Whether a `set` has given the option a value (`set -o` leaves such an option alone).
     pub fn was_set(&self, name: &str) -> bool {
         self.entries.get(&*canonical(name)).is_some_and(|e| e.set_by_user)
     }
@@ -901,7 +902,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn an_ignored_option_reads_back_what_was_set_or_what_tmux_shows() {
         let mut o = Options::new();
         for (name, _) in IGNORED_DEFAULTS {
@@ -917,6 +917,7 @@ mod tests {
         assert_eq!(o.ignored_value("user-keys[3]"), None);
     }
 
+    #[test]
     fn a_user_option_is_stored_appended_and_unset() {
         let mut o = Options::new();
         o.set_user("@theme", Some("mocha"), false, false).unwrap();

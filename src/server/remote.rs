@@ -253,7 +253,7 @@ const REMOTE: &[&str] = &[
     "set-hook", "show-hooks", "plugin-reload", "select-layout", "selectl", "resize-pane", "resizep", "move-window", "movew", "swap-window", "swapw",
     "detach-client", "detach", "swap-pane", "swapp", "unlink-window", "unlinkw", "copy-mode",
     "api-agent-list", "api-agent-get", "api-pane-run", "api-pane-wait",
-    "api-agent-name", "api-agent-session", "api-agent-resolve", "api-agent-start", "api-seq",
+    "api-agent-name", "api-agent-session", "api-agent-resolve", "api-agent-start", "api-agent-trust", "api-seq",
 ];
 
 /// The flags of `new-window`, `split-window` and `select-window` (those that take a value, then
@@ -791,6 +791,7 @@ impl Server {
             "send-keys" | "send" => self.send_keys(rest, caller),
             "plugin-reload" => self.plugin_reload(),
             "api-pane-run" => self.pane_run(rest),
+            "api-agent-trust" => self.agent_trust(rest),
             "api-agent-name" => self.cmd_agent_name(rest),
             "api-agent-session" => self.cmd_agent_session(rest),
             "api-agent-resolve" => self.cmd_agent_resolve(rest),
@@ -862,8 +863,8 @@ impl Server {
                         .window_value(window, one)
                         .or_else(|| self.options.user(one).map(str::to_string))
                         .or_else(|| self.options.value_text(one).map(str::to_string))
-                    {
                         .or_else(|| self.options.ignored_value(one))
+                    {
                         Some(v) if f.has('v') => Ok(format!("{v}\n")),
                         Some(v) => Ok(format!("{one} {}\n", option_text(&v))),
                         None if f.has('q') => Ok(String::new()),

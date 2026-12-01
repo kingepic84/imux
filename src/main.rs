@@ -282,6 +282,11 @@ fn run(args: &[String]) -> Result<i32, Failure> {
                     format!("{{\"pane\":\"%{pane}\",\"name\":{shown}{seq}}}\n")
                 })
             }
+            Some(("trust", t)) => {
+                let pane = t.get_one::<u32>("pane").copied().unwrap_or(0);
+                let seq = noted_seq(t.get_flag("json"));
+                answer(t.get_flag("json"), client::ask_text(run_words(&["api-agent-trust", &pane.to_string()])), |_| format!("{{\"pane\":\"%{pane}\",\"sent\":true{seq}}}\n"))
+            }
             Some(("session", n)) => {
                 let (pane, name) = cli::session_from(n);
                 let seq = noted_seq(n.get_flag("json"));

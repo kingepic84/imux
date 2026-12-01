@@ -100,6 +100,10 @@ Its timeout is in milliseconds. It ends with
 `not_found` when the pane closes and `not_ready` when the program ended. Read with `agent read`
 (your own pane and the panes you spawned; `--ansi` keeps the colors).
 
+A program that reads single keys, such as an editor, takes `imux send-keys -t %7 -l -- 'text'` for
+text and `imux send-keys -t %7 Escape C-o Enter` for named keys. Nothing presses Enter for you, and
+nothing waits: read the pane after each step. The tool `send_keys` does the same.
+
 ## Start another agent
 
 `agent start` types an agent's command into a pane that is at its shell prompt, and returns when
@@ -117,6 +121,8 @@ imux agent start helper --kind claude --pane 8 -- --model sonnet
 imux never reads the screen: a program that does not report its state fails the start by
 timeout. `not_ready` means the pane is busy, has an agent already, or the program is blocked at
 startup (it keeps the name, also through the program's later reports: look at it with `agent read`).
+If it asks whether to trust the folder, `imux agent trust 7` (tool `trust_agent`) answers yes, but
+only when the user set `agent-auto-trust`; refused otherwise, and then the question is theirs.
 
 ## Give it work and wait
 
