@@ -737,6 +737,10 @@ impl Server {
     fn run_remote(&mut self, client: usize, args: &RunArgs) -> Result<String, String> {
         self.number_windows();
         let Some((name, rest)) = args.words.split_first() else { return Err("no command given".to_string()) };
+        // a word that is no command is not "refused" (that says it exists), whoever asks
+        if !knows(name) {
+            return Err(format!("unknown command: {name}"));
+        }
         self.plugin_allows_command(client, name).inspect_err(|e| log::warn(e))?;
         let caller = self.pane_of_peer(client);
         let power = self.power_of(caller);
