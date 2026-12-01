@@ -46,7 +46,11 @@ fn m11_phase1_rest() {
         GAP,
     );
     assert!(wait_until(LONG, || e.read("ls2.out").contains("histA")), "the recalled command did not run");
-    a.type_chunks(&["\x02:", "new-session\r", "\x02:", "kill-session -t nosuch\r", "\x02:", "kill-session -t histA\r", "$BIN ls >$TMPDIR/ls3.out\r"], GAP);
+    a.type_chunks(&["\x02:", "new-session\r", "\x02:", "kill-session -t nosuch\r"], GAP);
+    // the next prefix key dismisses the message, and on a slow machine it can do so before the
+    // message is drawn: it is waited for before the next key
+    assert!(a.wait_seen("can't find session", LONG), "kill-session -t nosuch showed no message");
+    a.type_chunks(&["\x02:", "kill-session -t histA\r", "$BIN ls >$TMPDIR/ls3.out\r"], GAP);
     assert!(wait_until(LONG, || !e.read("ls3.out").is_empty()), "the last ls did not run");
     a.type_chunks(&["\x02:", "kill-session\r"], GAP);
 
