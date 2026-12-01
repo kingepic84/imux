@@ -60,6 +60,9 @@ impl Env {
         e.set("IMUX_STATE_DIR", dir.join("state").to_str().unwrap());
         e.set("IMUX_CONFIG", "/dev/null");
         e.set("SHELL", "/bin/sh");
+        // A shell in a pane must not write the history of the user running the tests: bash killed
+        // while it saves leaves ~/.bash_history-PID.tmp behind, and every pane adds its lines to it.
+        e.set("HISTFILE", "/dev/null");
         // The reminder that `imux setup` has not been run is a box that takes the keys of a client:
         // off for every test (q_setuphint turns it on), whatever shell and home the machine has.
         e.set("IMUX_NO_SETUP_HINT", "1");

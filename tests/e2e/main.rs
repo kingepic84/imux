@@ -34,6 +34,7 @@ mod m6_statusrows;
 mod m6_windows;
 mod m14_worktree;
 mod q_closefocus;
+mod q_histfile;
 mod q_american;
 mod q_attachflags;
 mod q_bracekeys;
