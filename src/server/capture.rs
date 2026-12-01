@@ -195,7 +195,7 @@ fn pane(p: &Pane, cap: &Capture, id: crate::session::layout::PaneId) -> SPane {
     let name = p.agent.as_ref().and_then(|a| a.name.clone()).or_else(|| cap.names.get(&id).cloned());
     let (session, previous) = match &p.agent {
         Some(record) => (record.session.clone(), record.previous_session.clone()),
-        None => cap.sessions.get(&id).and_then(|s| s.saved.clone()).unwrap_or_default(),
+        None => cap.sessions.get(&id).and_then(|s| s.saved.as_ref()).map(|s| (s.name.clone(), s.before.clone())).unwrap_or_default(),
     };
     SPane { cwd, argv, claude, resume, outer, name, session, previous }
 }

@@ -19,7 +19,8 @@
 # title, at once when you /rename, and imux takes it from there. Only when Claude Code is told not
 # to (the variable CLAUDE_CODE_DISABLE_TERMINAL_TITLE, or "terminalTitleFromRename": false in its
 # settings) does the hook say it (`imux agent session`), from the session_title field of its input,
-# or else from the transcript. A name given with `imux agent name` always shows instead.
+# or else from the transcript; resuming a conversation that has no name takes the one before off.
+# A name given with `imux agent name` always shows instead.
 #
 # The hook reads a JSON object on its standard input, prints nothing, and always succeeds, so it
 # cannot disturb Claude Code. It does nothing outside imux. It needs only sh, sed, grep and tr.
@@ -51,6 +52,8 @@ name_session() {
     p=$(field transcript_path)
     [ -f "$p" ] || return 0
     t=$(grep -a '"type":"custom-title"' "$p" | tail -n 1 | sed -n 's/.*"customTitle":"\([^"]*\)".*/\1/p')
+    # a conversation that starts here without a name: the name of the one before it goes
+    [ -n "$t" ] || [ "$1" != resume ] || imux agent session "$pane" --clear >/dev/null 2>&1
   fi
   [ -z "$t" ] || imux agent session "$pane" "$t" >/dev/null 2>&1
 }
@@ -67,7 +70,7 @@ resume|prompt)
   [ "$1" = resume ] && [ -n "$p" ] && [ ! -f "$p" ] && back=
   imux pane report-agent --source claude-hook --agent claude-code --state "${state:-idle}" -- claude ${back:+--resume "$back"} >/dev/null 2>&1
   # after the report, so that there is a record to name
-  name_session
+  name_session "$1"
   ;;
 esac
 exit 0

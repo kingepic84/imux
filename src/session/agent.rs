@@ -68,7 +68,19 @@ pub fn set_session(record: &mut AgentRecord, text: &str) -> bool {
         record.previous_session = record.session.take();
     }
     record.session = new;
+    // back to the name that was there before it was taken off: that is no other name
+    if record.session.is_some() && record.previous_session == record.session {
+        record.previous_session = None;
+    }
     true
+}
+
+/// Take both session names off: they belonged to a run of the program that is over. Returns whether
+/// there was one.
+pub fn forget_session(record: &mut AgentRecord) -> bool {
+    record.session_said = false;
+    let (name, before) = (record.session.take(), record.previous_session.take());
+    name.is_some() || before.is_some()
 }
 
 /// Give the record the session name and the one before it that its pane had before a restore,
@@ -520,6 +532,11 @@ mod tests {
         assert!(set_session(r, ""), "an empty name takes it off");
         assert_eq!((r.session.as_deref(), r.previous_session.as_deref()), (None, Some("Homelab and imux")));
         assert!(!set_session(r, "  "), "and nothing again is no change");
+        assert!(set_session(r, "Homelab and imux"), "the one taken off comes back");
+        assert_eq!((r.session.as_deref(), r.previous_session.as_deref()), (Some("Homelab and imux"), None), "and is not also the one before");
+        assert!(forget_session(r));
+        assert_eq!((r.session.as_deref(), r.previous_session.as_deref()), (None, None));
+        assert!(!forget_session(r), "nothing is left");
     }
 
     #[test]

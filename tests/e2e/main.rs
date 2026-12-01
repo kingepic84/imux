@@ -92,6 +92,7 @@ mod q_agentpreview;
 mod q_setupplugin;
 mod q_claudeconfigdir;
 mod q_claudehook;
+mod q_sessionstale;
 mod q_sessiontitle;
 mod q_hookpath;
 mod q_restoreempty;

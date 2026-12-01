@@ -20,17 +20,31 @@ pub fn is_claude(app: Option<&str>) -> bool {
     app.is_some_and(|a| a.starts_with("claude"))
 }
 
-/// The session name in a terminal title Claude Code set: the name given with `/rename` or
-/// `--name`, or else the topic Claude Code gave the session itself. `None` for an empty title and
-/// for the program's own name, which it shows while there is neither.
-pub fn session_title(title: &str) -> Option<&str> {
-    let mut text = title.trim();
-    // a sign of the spinner, when the program puts one before the title
+/// Claude Code's own name, which it shows as the title while the session has neither a name nor a
+/// topic.
+const OWN_TITLE: &str = "Claude Code";
+
+/// A title without the sign of the spinner, when the program puts one before it.
+fn unsigned(title: &str) -> &str {
+    let text = title.trim();
     let mut chars = text.chars();
     if chars.next().is_some_and(|c| "·✢✣✤✥✦✧✳✶✷✸✹✺✻✼✽*∗".contains(c) || ('\u{2800}'..='\u{28ff}').contains(&c)) && chars.as_str().starts_with(' ') {
-        text = chars.as_str().trim_start();
+        return chars.as_str().trim_start();
     }
-    (!text.is_empty() && text != "Claude Code").then_some(text)
+    text
+}
+
+/// The session name in a terminal title Claude Code set: the name given with `/rename` or
+/// `--name`, or else the topic Claude Code gave the session itself. `None` for an empty title and
+/// for the program's own name.
+pub fn session_title(title: &str) -> Option<&str> {
+    Some(unsigned(title)).filter(|text| !text.is_empty() && *text != OWN_TITLE)
+}
+
+/// Whether the title says that the session has no name: the program's own name. (An empty title says
+/// nothing; the program sets one when it ends.)
+pub fn says_unnamed(title: &str) -> bool {
+    unsigned(title) == OWN_TITLE
 }
 
 /// A line across the screen, which may hold a title (`──── name ─`).

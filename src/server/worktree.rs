@@ -373,7 +373,7 @@ impl Server {
             cwd: cwd.clone(),
             run: (k == PaneKind::Claude && !run.is_empty()).then(|| run.clone()),
             name: None,
-            session: (None, None),
+            session: None,
         });
         let meta = [
             ("worktree.repo", p.root.to_string_lossy().into_owned()),

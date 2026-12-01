@@ -1204,10 +1204,11 @@ and run a hook, a script that is part of the plugin, at the start of a session a
 The hook reports how to bring the conversation back
 .RB ( "claude \-\-resume" " and the session's id, see " "AGENT STATUS" ),
 so a restored pane continues its own conversation and not the latest one of the directory.
-A new or cleared session that has had no prompt has no conversation yet: until the first one it
-reports plain
+A new session, or one cleared while it had no name, has no conversation to resume yet: until its
+first prompt it reports plain
 .BR claude ,
-so that such a pane starts a new session.
+so that such a pane starts a new session, also if you had renamed it, and without the name (see
+.BR "agent session" ).
 The session's name needs no hook (see
 .BR "agent session" ):
 the hook says it only when Claude Code is told not to put it in the terminal title, with the
@@ -1215,7 +1216,8 @@ variable
 .B CLAUDE_CODE_DISABLE_TERMINAL_TITLE
 or the setting
 .B terminalTitleFromRename
-set to false, and then a rename shows at your next prompt.
+set to false, and then a rename shows at your next prompt, and resuming a conversation that has no
+name takes off the name of the one before.
 It keeps the state the pane is in, prints nothing, always succeeds, and does nothing outside imux.
 Earlier versions of imux put the hook into
 .I settings.json
@@ -3213,11 +3215,22 @@ or
 or else a topic it gives the session itself, in the terminal title, and imux takes the session
 name from there as soon as the title changes.
 Only a title set by the program that reports as Claude Code counts, not the shell's, and not the
-program's own name, which it shows while a session has neither.
+program's own name, which it shows while a session has neither: when it does, after
+.B /clear
+for instance, the session has no name, and the one it had is the previous one.
 A name said with this command (as the hook does when the titles do not carry it, see
 .BR setup )
 is not changed by titles until it is taken off.
-Both the name and the one before it are saved with the layout and come back after a restore.
+A new run of the program in the same pane starts without either name.
+Both are saved with the layout.
+A restore gives them back only with their conversation: when the command it types resumes one,
+which it does if something follows the program's name in it
+.RB ( "claude \-\-resume" " and an id),"
+and only to the program that runs with those arguments.
+A pane that starts a new session, runs
+.BR "claude \-\-continue" ,
+or whose conversation could not be resumed starts without them, until the program names its
+session.
 .IP
 It is free text, not an agent name: cleaned of control characters and cut at 128 characters, and
 it is data from the program, never an instruction.

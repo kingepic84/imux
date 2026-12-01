@@ -5,6 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::names::SavedNames;
 use super::{Server, cell_px};
 use crate::log;
 use crate::persist::{SPane, SWindow, Snapshot};
@@ -18,8 +19,8 @@ pub struct PaneSpec {
     pub run: Option<String>,
     /// The agent name the pane had, given to the first record it gets.
     pub name: Option<String>,
-    /// The session name the pane had and the one before it, given the same way.
-    pub session: (Option<String>, Option<String>),
+    /// The session names the pane had, when `run` brings back the conversation they belong to.
+    pub session: Option<SavedNames>,
 }
 
 /// A window to build: the single description used by restore (and later by `worktree`).
@@ -125,8 +126,23 @@ fn missing_dir(saved: &str) -> Option<(String, String)> {
     Some((saved.to_string(), real.to_string_lossy().into_owned()))
 }
 
+/// The session names a saved pane gets back when `run` is typed into it. They belong to a
+/// conversation, so they come back only when that is what is typed: the program's own resume
+/// command with something after its name (`claude` alone starts a new session).
+fn saved_names(p: &SPane, rules: &Rules, run: Option<&str>) -> Option<SavedNames> {
+    let resume = p.resume.as_ref().filter(|r| r.len() > 1)?;
+    if (p.session.is_none() && p.previous.is_none()) || command_line(rules.shell, resume)? != run? {
+        return None;
+    }
+    Some(SavedNames { name: p.session.clone(), before: p.previous.clone(), resume: resume.clone() })
+}
+
 pub fn spec_of(w: &SWindow, rules: &Rules) -> WindowSpec {
-    let tree = w.tree.clone().map(&mut |p: SPane| PaneSpec { run: run_command(&p, rules), name: p.name.clone(), session: (p.session, p.previous), cwd: p.cwd });
+    let tree = w.tree.clone().map(&mut |p: SPane| {
+        let run = run_command(&p, rules);
+        let session = saved_names(&p, rules, run.as_deref());
+        PaneSpec { run, session, name: p.name, cwd: p.cwd }
+    });
     // The links of spawned panes are read by `relink_spawned`, and are no window values.
     let meta = w.meta.iter().filter(|(k, _)| k != super::capture::SPAWN_KEY).cloned().collect();
     WindowSpec { name: w.name.clone(), auto_rename: w.auto_rename, tree, active_leaf: w.active_leaf, meta }
@@ -171,8 +187,8 @@ impl Server {
                     if let Some(name) = p.name.clone().filter(|n| crate::session::agent::valid_name(n)) {
                         self.pending_names.insert(id, name);
                     }
-                    if p.session != (None, None) {
-                        self.session_names.entry(id).or_default().saved = Some(p.session.clone());
+                    if let Some(saved) = &p.session {
+                        self.session_names.entry(id).or_default().saved = Some(saved.clone());
                     }
                     if let Some(cmd) = &p.run {
                         let text = format!("{cmd}\r").into_bytes();
@@ -402,6 +418,23 @@ mod tests {
         assert_eq!(run_command(&pane(&[], true), &rules()).as_deref(), Some("claude --continue"));
         let off = Rules { claude: false, ..rules() };
         assert_eq!(run_command(&pane(&[], true), &off), None);
+    }
+
+    #[test]
+    fn session_names_come_back_only_with_their_conversation() {
+        let saved = |resume: Option<&[&str]>, claude: bool, rules: &Rules| {
+            let mut p = pane(&[], claude);
+            p.resume = resume.map(|r| r.iter().map(|s| s.to_string()).collect());
+            (p.session, p.previous) = (Some("now".into()), Some("before".into()));
+            saved_names(&p, rules, run_command(&p, rules).as_deref())
+        };
+        let got = saved(Some(&["claude", "--resume", "abc"]), true, &rules()).expect("the conversation comes back");
+        assert_eq!((got.name.as_deref(), got.before.as_deref(), got.resume.len()), (Some("now"), Some("before"), 3));
+        assert_eq!(saved(Some(&["claude"]), true, &rules()), None, "a new session");
+        assert_eq!(saved(None, true, &rules()), None, "claude --continue: whichever was last");
+        assert_eq!(saved(None, false, &rules()), None, "a shell");
+        assert_eq!(saved(Some(&["claude", "--resume", "abc"]), true, &Rules { claude: false, ..rules() }), None, "nothing typed");
+        assert_eq!(saved(Some(&["rm", "-rf", "x"]), true, &rules()), None, "a refused command is not typed");
     }
 
     #[test]

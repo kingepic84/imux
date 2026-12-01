@@ -93,6 +93,14 @@ fn q_claudehook() {
     std::fs::write(project.join(".claude/settings.local.json"), "{\"terminalTitleFromRename\":false}").unwrap();
     let o = titled("", &format!("{{\"session_id\":\"s\",\"cwd\":\"{}\",\"session_title\":\"of the project\"}}", p(&project)));
     t.ok("in the project's settings too", o.contains("agent_session: of the project"));
+    let unnamed = e.write("sessions/unnamed.jsonl", "{\"type\":\"user\"}\n");
+    let json = format!("{{\"session_id\":\"s\",\"transcript_path\":\"{}\"}}", p(&unnamed));
+    let o = titled("CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1", &json);
+    t.ok("a prompt that comes without a name takes none off", o.contains("agent_session: of the project"));
+    let (_, o) = in_pane(&e, "0", &format!("printf '%s' '{json}' | sh {script} resume; imux agent get \"$IMUX_PANE_ID\""));
+    t.ok("nor does resuming one, while the titles tell", o.contains("agent_session: of the project"));
+    let (_, o) = in_pane(&e, "0", &format!("printf '%s' '{json}' | CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 sh {script} resume; imux agent get \"$IMUX_PANE_ID\""));
+    t.ok("with titles off, resuming a conversation without a name takes the other's off", !o.lines().any(|l| l.starts_with("agent_session:")) && o.contains("previous_agent_session: of the project"));
     let (_, o) = in_pane(&e, "0", &format!("imux agent name \"$IMUX_PANE_ID\" boss; printf '%s' '{}' | CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 sh {script} prompt; imux agent list", named("renamed again")));
     t.ok("a name given with imux agent name shows instead", o.contains("\tboss\t") && !o.contains("\trenamed again\t"));
     e.kill_server();

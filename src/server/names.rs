@@ -14,6 +14,11 @@
 //! terminal title, so imux takes it from there, from a title that the program in front of the pane
 //! set while it is the one reporting as Claude Code; a shell's title is never taken for it. A title
 //! often comes before the first report, and waits for it. It is data like any title.
+//!
+//! A session name never outlives its session. It goes when the program shows its own name for a
+//! title (the session has none), and with a new run of the program in the same pane. After a
+//! restore it comes back only with its conversation: only when the command that is typed resumes
+//! one, and only to the program that runs with that command's arguments.
 
 use std::os::fd::AsFd;
 
@@ -27,11 +32,27 @@ use crate::session::{Pane, agent, chrome};
 /// The most characters of a title kept while it waits for a report.
 const MAX_WAITING_TITLE: usize = 512;
 
+/// The session names of a pane whose conversation a restore is bringing back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedNames {
+    pub name: Option<String>,
+    /// The name before it.
+    pub before: Option<String>,
+    /// The resume command that was typed: what the program that gets the names runs with.
+    pub resume: Vec<String>,
+}
+
+/// Whether a process with the arguments `argv` is the one that `resume` started: it has every
+/// argument that follows the command's name, however it was installed or wrapped.
+fn started_with(argv: &[String], resume: &[String]) -> bool {
+    resume.len() > 1 && resume[1..].iter().all(|a| argv.contains(a))
+}
+
 /// What is known about a pane's session name beyond its record.
 #[derive(Debug, Default)]
 pub struct SessionName {
-    /// The name and the one before it that a restored pane had, until it gets a record.
-    pub saved: Option<(Option<String>, Option<String>)>,
+    /// The names a restored pane had, until the resumed program reports.
+    pub saved: Option<SavedNames>,
     /// A title waiting for a report, and the process that was in front when it was set.
     title: Option<(i32, String)>,
     /// The process that was in front when the pane last reported: its titles name the session.
@@ -158,7 +179,8 @@ impl Server {
         let known = self.session_names.entry(id).or_default();
         match pane.agent.as_mut() {
             Some(record) if chrome::is_claude(record.app.as_deref()) && known.owner == Some(now) => {
-                if let Some(name) = name
+                // its own name for a title: the session has none (cleared, or another one now)
+                if let Some(name) = name.or_else(|| chrome::says_unnamed(title).then_some(""))
                     && agent::title_session(record, name)
                 {
                     self.dirty = true;
@@ -169,27 +191,33 @@ impl Server {
         }
     }
 
-    /// A pane has just reported: give its record the session names the pane had before a restore,
-    /// and the one in the title that the reporting program set before it reported.
+    /// A pane has just reported: a new run of the program starts without the names of the one
+    /// before; the program a restore resumed gets the names it had; and the title that the
+    /// reporting program set before it reported names its session.
     pub(super) fn adopt_session(&mut self, id: PaneId) {
         let Some(place) = self.place_of_pane(id) else { return };
         let Some(pane) = self.sessions[place.si].windows[place.wi].panes.get_mut(&id) else { return };
         let now = front(pane);
         let Some(record) = pane.agent.as_mut() else { return };
         let known = self.session_names.entry(id).or_default();
-        if let Some((name, before)) = known.saved.take()
-            && record.session.is_none()
-        {
-            agent::restore_session(record, name.as_deref(), before.as_deref());
+        let claude = chrome::is_claude(record.app.as_deref());
+        // a record that outlived its program passes no names on to the next one
+        if claude && known.owner.replace(now).is_some_and(|was| was != now) && agent::forget_session(record) {
             self.dirty = true;
         }
-        if chrome::is_claude(record.app.as_deref()) {
-            known.owner = Some(now);
-            if let Some((_, name)) = known.title.take_if(|(by, _)| *by == now)
-                && agent::title_session(record, &name)
-            {
-                self.dirty = true;
-            }
+        if known.saved.is_some()
+            && let Some(argv) = crate::tty::proc::argv(now)
+            && let Some(saved) = known.saved.take_if(|saved| started_with(&argv, &saved.resume))
+            && record.session.is_none()
+        {
+            agent::restore_session(record, saved.name.as_deref(), saved.before.as_deref());
+            self.dirty = true;
+        }
+        if claude
+            && let Some((_, name)) = known.title.take_if(|(by, _)| *by == now)
+            && agent::title_session(record, &name)
+        {
+            self.dirty = true;
         }
     }
 
@@ -209,5 +237,26 @@ impl Server {
             self.started_names.remove(&id);
             self.session_names.remove(&id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(text: &str) -> Vec<String> {
+        text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn only_the_program_that_runs_with_the_resume_arguments_was_started_by_it() {
+        let resume = words("claude --resume abc");
+        for argv in ["claude --resume abc", "/usr/bin/node /opt/claude/cli.js --resume abc", "claude --model x --resume abc"] {
+            assert!(started_with(&words(argv), &resume), "{argv}");
+        }
+        for argv in ["claude", "claude --resume other", "-bash", "claude --continue"] {
+            assert!(!started_with(&words(argv), &resume), "{argv}");
+        }
+        assert!(!started_with(&words("claude"), &words("claude")), "a bare command resumes nothing");
     }
 }
