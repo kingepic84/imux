@@ -262,6 +262,7 @@ const DEFS: &[Def] = &[
     Def { name: "agent-overlay-width", kind: Kind::Num(20, 100), default: "70" },
     Def { name: "agent-overlay-height", kind: Kind::Num(20, 100), default: "60" },
     Def { name: "repos-dir", kind: Kind::Str, default: "~" },
+    Def { name: "repos-depth", kind: Kind::Num(1, 8), default: "1" },
     Def { name: "worktree-base", kind: Kind::Str, default: "" },
     Def { name: "worktree-detach", kind: Kind::Bool, default: "off" },
     Def { name: "worktree-name-pattern", kind: Kind::Pattern, default: "[A-Za-z0-9][A-Za-z0-9._/-]*" },

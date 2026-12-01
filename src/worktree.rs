@@ -205,25 +205,58 @@ fn nest(mut items: Vec<Shape<PaneKind>>, kind: Split) -> Shape<PaneKind> {
 /// Repositories one level below `dir`: visible subdirectories holding `.git` (a directory, or a
 /// file for a worktree), sorted by name without regard to case.
 pub fn scan_repos(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    scan_repos_deep(dir, 1)
+}
+
+/// The most directories a scan looks into, so that a deep setting over a huge tree ends.
+const SCAN_BUDGET: usize = 20_000;
+
+/// Repositories up to `depth` levels below `dir` (1 is the directories in it): a visible
+/// subdirectory that holds `.git` is a repository and is not searched further, any other is
+/// searched while levels are left. `node_modules` is not entered. Sorted by path below `dir`
+/// without regard to case.
+pub fn scan_repos_deep(dir: &Path, depth: usize) -> Result<Vec<PathBuf>, String> {
+    let first = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let mut repos = Vec::new();
-    for entry in entries {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                log::warn(&format!("scanning {}: {e}", dir.display()));
-                continue;
+    let mut budget = SCAN_BUDGET;
+    let mut level = vec![first];
+    for left in (0..depth.max(1)).rev() {
+        let mut next = Vec::new();
+        for entries in level {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(e) => {
+                        log::warn(&format!("scanning {}: {e}", dir.display()));
+                        continue;
+                    }
+                };
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || name == "node_modules" {
+                    continue;
+                }
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                if path.join(".git").exists() {
+                    repos.push(path);
+                } else if left > 0 {
+                    if budget == 0 {
+                        log::warn(&format!("scanning {}: stopped after {SCAN_BUDGET} directories", dir.display()));
+                        continue;
+                    }
+                    budget -= 1;
+                    if let Ok(more) = std::fs::read_dir(&path) {
+                        next.push(more);
+                    }
+                }
             }
-        };
-        if entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
         }
-        let path = entry.path();
-        if path.is_dir() && path.join(".git").exists() {
-            repos.push(path);
-        }
+        level = next;
     }
-    repos.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    repos.sort_by_key(|p| p.strip_prefix(dir).unwrap_or(p).to_string_lossy().to_lowercase());
     Ok(repos)
 }
 
@@ -678,6 +711,25 @@ mod tests {
             .collect();
         assert_eq!(names, ["Alpha", "linked", "zeta"]);
         assert!(scan_repos(&root.join("missing")).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_deeper_scan_finds_repositories_below_other_directories_and_stops_at_a_repository() {
+        let root = std::env::temp_dir().join(format!("imux-scan-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["top/.git", "work/api/.git", "work/web/.git", "work/old/archive/lib/.git", "inside/.git", "inside/vendor/dep/.git", "node_modules/pkg/.git", ".hidden/x/.git"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let rel = |depth: usize| -> Vec<String> {
+            scan_repos_deep(&root, depth).unwrap().iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(rel(1), ["inside", "top"]);
+        assert_eq!(rel(2), ["inside", "top", "work/api", "work/web"], "a repository is not searched, node_modules and hidden ones are not entered");
+        assert_eq!(rel(3), ["inside", "top", "work/api", "work/web"]);
+        assert_eq!(rel(4), ["inside", "top", "work/api", "work/old/archive/lib", "work/web"]);
+        assert_eq!(rel(0), rel(1), "at least one level");
+        assert!(scan_repos_deep(&root.join("missing"), 3).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

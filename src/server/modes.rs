@@ -331,8 +331,10 @@ impl Server {
             .entries
             .iter()
             .map(|entry| match *entry {
+                // the path below `repos-dir`: the directory's name when it is one level down
                 Entry::Repo(i) => self.clients.get(&client).and_then(|c| c.repos.get(i)).map_or_else(String::new, |p| {
-                    p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                    let root = super::worktree::expand_home(self.options.text("repos-dir"));
+                    p.strip_prefix(&root).unwrap_or(p).to_string_lossy().into_owned()
                 }),
                 Entry::Text(i) => self.clients.get(&client).and_then(|c| c.text.1.get(i)).cloned().unwrap_or_default(),
                 Entry::Buffer(i) => self.buffer_label(i),

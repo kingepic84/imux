@@ -2792,12 +2792,18 @@ set worktree\-detach on                                # no branch; a skill make
 .B repo\-wizard
 (bound to
 .BR W )
-lists the repositories one level below
+lists the repositories up to
+.B repos\-depth
+levels below
 .B repos\-dir
 (default
-.BR ~ ):
+.BR ~ ;
+1 is the directories in it, and a deeper repository is listed by its path below it):
 visible subdirectories that hold
 .BR .git .
+A repository is not searched further, and
+.B node_modules
+and the directories that start with a dot are not entered.
 Choose with the arrow keys or
 .B j
 and
@@ -5816,6 +5822,11 @@ default
 relative to the repository's parent
 .TP
 .B worktree\-branch\-format
+.B repos\-depth
+levels below it that
+.B repo\-wizard
+searches for repositories (1 to 8, default 1)
+.TP
 default
 .B #{name}
 .TP

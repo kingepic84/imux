@@ -57,7 +57,7 @@ impl Jobs {
     }
 }
 
-fn expand_home(path: &str) -> PathBuf {
+pub(super) fn expand_home(path: &str) -> PathBuf {
     if path == "~" {
         return std::env::var_os("HOME").map_or_else(|| PathBuf::from(path), PathBuf::from);
     }
@@ -263,7 +263,7 @@ impl Server {
     /// `repo-wizard`: list the repositories under `repos-dir` in a picker.
     pub(super) fn open_wizard(&mut self, id: usize) {
         let dir = expand_home(self.options.text("repos-dir"));
-        let repos = match worktree::scan_repos(&dir) {
+        let repos = match worktree::scan_repos_deep(&dir, self.options.num("repos-depth") as usize) {
             Ok(r) if !r.is_empty() => r,
             Ok(_) => return self.show_message(id, format!("no repositories in {}", dir.display())),
             Err(e) => return self.show_message(id, e),
