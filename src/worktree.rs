@@ -210,6 +210,16 @@ pub fn scan_repos(dir: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// The most directories a scan looks into, so that a deep setting over a huge tree ends.
 const SCAN_BUDGET: usize = 20_000;
+/// How deep a scan goes when the depth is `-1`.
+pub const SCAN_DEPTH_MAX: usize = 50;
+
+/// The levels the option `repos-depth` asks for: `-1` is `SCAN_DEPTH_MAX`.
+pub fn depth_of(text: &str) -> usize {
+    match text.parse::<i64>() {
+        Ok(n) if n >= 1 => (n as usize).min(SCAN_DEPTH_MAX),
+        _ => SCAN_DEPTH_MAX,
+    }
+}
 
 /// Repositories up to `depth` levels below `dir` (1 is the directories in it): a visible
 /// subdirectory that holds `.git` is a repository and is not searched further, any other is
@@ -242,7 +252,8 @@ pub fn scan_repos_deep(dir: &Path, depth: usize) -> Result<Vec<PathBuf>, String>
                 }
                 if path.join(".git").exists() {
                     repos.push(path);
-                } else if left > 0 {
+                } else if left > 0 && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    // a link to a directory is not entered: it may lead back up
                     if budget == 0 {
                         log::warn(&format!("scanning {}: stopped after {SCAN_BUDGET} directories", dir.display()));
                         continue;
@@ -730,6 +741,26 @@ mod tests {
         assert_eq!(rel(4), ["inside", "top", "work/api", "work/old/archive/lib", "work/web"]);
         assert_eq!(rel(0), rel(1), "at least one level");
         assert!(scan_repos_deep(&root.join("missing"), 3).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_depth_option_is_a_number_or_minus_one_for_as_deep_as_it_goes() {
+        assert_eq!(depth_of("1"), 1);
+        assert_eq!(depth_of("8"), 8);
+        assert_eq!(depth_of("-1"), SCAN_DEPTH_MAX);
+        assert_eq!(depth_of("nonsense"), SCAN_DEPTH_MAX);
+    }
+
+    #[test]
+    fn a_deep_scan_does_not_follow_a_link_back_up() {
+        let root = std::env::temp_dir().join(format!("imux-scan-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("a/repo/.git")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("a/b/up")).unwrap();
+        let found = scan_repos_deep(&root, SCAN_DEPTH_MAX).unwrap();
+        assert_eq!(found, [root.join("a/repo")]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

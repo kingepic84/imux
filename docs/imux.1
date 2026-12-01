@@ -2798,7 +2798,7 @@ levels below
 .B repos\-dir
 (default
 .BR ~ ;
-1 is the directories in it, and a deeper repository is listed by its path below it):
+1 is the directories in it, \-1 as deep as it goes, up to 50 levels or 20000 directories, and a deeper repository is listed by its path below it):
 visible subdirectories that hold
 .BR .git .
 A repository is not searched further, and
@@ -5825,7 +5825,7 @@ scans
 .B repos\-depth
 levels below it that
 .B repo\-wizard
-searches for repositories (1 to 8, default 1)
+searches for repositories (\-1 to 8 without 0, default \-1: as deep as it goes, 50 levels)
 .TP
 .B worktree\-base
 empty: automatic

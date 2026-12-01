@@ -263,7 +263,7 @@ impl Server {
     /// `repo-wizard`: list the repositories under `repos-dir` in a picker.
     pub(super) fn open_wizard(&mut self, id: usize) {
         let dir = expand_home(self.options.text("repos-dir"));
-        let repos = match worktree::scan_repos_deep(&dir, self.options.num("repos-depth") as usize) {
+        let repos = match worktree::scan_repos_deep(&dir, worktree::depth_of(self.options.text("repos-depth"))) {
             Ok(r) if !r.is_empty() => r,
             Ok(_) => return self.show_message(id, format!("no repositories in {}", dir.display())),
             Err(e) => return self.show_message(id, e),

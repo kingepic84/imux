@@ -1,6 +1,7 @@
-//! The repository wizard looks `repos-depth` levels below `repos-dir` (1 by default, the
-//! directories in it), lists a repository by its path below `repos-dir`, does not search inside a
-//! repository, and does not enter hidden directories or `node_modules`.
+//! The repository wizard looks `repos-depth` levels below `repos-dir` (-1 by default, as deep as
+//! it goes; 1 is the directories in it, 8 is the most), lists a repository by its path below
+//! `repos-dir`, does not search inside a repository, and does not enter hidden directories or
+//! `node_modules`.
 use crate::support::*;
 use std::time::Duration;
 
@@ -20,31 +21,36 @@ fn q_reposdepth() {
     assert!(e.has_client(), "the client did not attach");
     assert!(c.wait_drawn(LONG), "the client drew nothing");
 
-    t.section("one level, as before");
-    t.ok("repos-depth is 1 by default", e.out(&["show-options", "-gv", "repos-depth"]).trim() == "1");
+    t.section("as deep as it goes by default");
+    t.ok("repos-depth is -1 by default", e.out(&["show-options", "-gv", "repos-depth"]).trim() == "-1");
     c.send(b"\x02W");
-    t.ok("the picker lists a repository", c.wait_seen("top", LONG));
-    t.ok("not one below another directory", !c.seen("api"));
-    c.send(b"q");
-    assert!(c.wait_gone("top", LONG), "the picker did not close");
-
-    t.section("two levels");
-    t.ok("the option takes 2", e.run(&["set", "-g", "repos-depth", "2"]).code == 0);
-    c.send(b"\x02W");
-    t.ok("a repository below a directory is listed by its path", c.wait_seen("work/api", LONG));
-    t.ok("the first level is still there", c.seen("top"));
-    t.ok("not one three levels down", !c.seen("lib"));
+    t.ok("a repository below another directory is listed by its path", c.wait_seen("work/old/lib", LONG));
+    t.ok("and the first level", c.seen("top") && c.seen("work/api"));
     t.ok("not one inside a repository", !c.seen("vendor"));
     t.ok("not node_modules", !c.seen("pkg"));
     t.ok("not a hidden directory", !c.text().contains(".hidden"));
     c.send(b"q");
-    assert!(c.wait_gone("work/api", LONG), "the picker did not close");
+    assert!(c.wait_gone("work/old/lib", LONG), "the picker did not close");
 
-    t.section("three levels, and the limits of the option");
-    e.run(&["set", "-g", "repos-depth", "3"]);
+    t.section("one level");
+    t.ok("the option takes 1", e.run(&["set", "-g", "repos-depth", "1"]).code == 0);
+    c.clear();
     c.send(b"\x02W");
-    t.ok("the deeper one shows", c.wait_seen("work/old/lib", LONG));
+    t.ok("the picker lists a repository", c.wait_seen("top", LONG));
+    t.ok("not one below another directory", !c.text().contains("api"));
     c.send(b"q");
+    assert!(c.wait_gone("top", LONG), "the picker did not close");
+
+    t.section("two levels, and the limits of the option");
+    t.ok("the option takes 2", e.run(&["set", "-g", "repos-depth", "2"]).code == 0);
+    c.clear();
+    c.send(b"\x02W");
+    t.ok("a repository one directory down is listed", c.wait_seen("work/api", LONG));
+    t.ok("not one three levels down", !c.text().contains("lib"));
+    c.send(b"q");
+    assert!(c.wait_gone("work/api", LONG), "the picker did not close");
+    t.ok("-1 is taken again", e.run(&["set", "-g", "repos-depth", "-1"]).code == 0 && e.out(&["show-options", "-gv", "repos-depth"]).trim() == "-1");
+    t.ok("8 is the most", e.run(&["set", "-g", "repos-depth", "8"]).code == 0);
     t.ok("0 is not a depth", e.run(&["set", "-g", "repos-depth", "0"]).code != 0);
     t.ok("nor 9", e.run(&["set", "-g", "repos-depth", "9"]).code != 0);
     c.send(b"\x02d");
