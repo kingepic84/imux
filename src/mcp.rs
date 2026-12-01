@@ -40,6 +40,8 @@ const MAX_RESULT: usize = 48 * 1024;
 const MAX_PANES: usize = 32;
 const MAX_LINES: u64 = 2000;
 const MAX_KEYS: usize = 64;
+/// How long `trust_agent` waits for the agent to go on before it presses its keys again, in seconds.
+const TRUST_RETRY: u64 = 3;
 /// How long a pane has to show the same thing to count as drawn, and how long that is waited for.
 const SETTLE: Duration = Duration::from_millis(300);
 const SETTLE_LIMIT: Duration = Duration::from_secs(3);
@@ -543,12 +545,36 @@ impl Session<'_> {
                 let pane = a.pane()?;
                 let timeout = a.number("timeout_seconds", 30, 120)?;
                 let pane = self.number(&pane)?;
-                self.run(&["agent", "trust", "--json", &pane])?;
-                // the agent says it went on by reporting a state other than the question
-                let ms = timeout.to_string();
-                match self.run(&["agent", "wait", "--json", "--until", "idle,working,done,error", "--timeout", &ms, &pane]) {
-                    Ok(got) => Ok(format!("trusted the folder; the agent in %{pane} is {}", field(&got, "state").unwrap_or_default())),
-                    Err(e) => Err(format!("{e}\n(the keys were sent to %{pane}: read the pane to see what it asks now)")),
+                let end = Instant::now() + Duration::from_secs(timeout);
+                let settled = |state: String| format!("trusted the folder; the agent in %{pane} is {state}");
+                let mut sent = false;
+                loop {
+                    let seq = self.run(&["api-seq"])?.trim().to_string();
+                    match self.run(&["agent", "trust", "--json", &pane]) {
+                        Ok(_) => sent = true,
+                        // asked again after keys that took: it has gone on, wait for it below
+                        Err(e) if sent && e.starts_with("not_ready:") => {}
+                        Err(e) => return Err(e),
+                    }
+                    let left = end.saturating_duration_since(Instant::now()).as_secs().max(1);
+                    // keys pressed the moment the question appears can be lost: ask again if the agent
+                    // is still on the question after this long
+                    let slice = left.min(TRUST_RETRY).to_string();
+                    match self.run(&["agent", "wait", "--json", "--until", "idle,working,done,error", "--timeout", &slice, &pane]) {
+                        Ok(got) => return Ok(settled(field(&got, "state").unwrap_or_default())),
+                        Err(e) if e.starts_with("timeout:") && Instant::now() < end => continue,
+                        // Claude Code takes its record away for a moment as it goes on, and the
+                        // next one is `idle`: the event says when it is there
+                        Err(e) if e.starts_with("agent_not_running:") => {
+                            let ms = (left * 1000).to_string();
+                            let target = format!("pane=%{pane}");
+                            return match self.run(&["events", "--wait", "agent-state-changed", "--match", &target, "--match", "state=idle", "--since", &seq, "--timeout", &ms]) {
+                                Ok(_) => Ok(settled("idle".to_string())),
+                                Err(e) => Err(format!("{e}\n(the keys were sent to %{pane}: read the pane to see what it asks now)")),
+                            };
+                        }
+                        Err(e) => return Err(format!("{e}\n(the keys were sent to %{pane}: read the pane to see what it asks now)")),
+                    }
                 }
             }
             "wait_output" => {
@@ -1332,8 +1358,13 @@ mod tests {
     fn trusting_waits_until_the_question_is_gone() {
         let (text, failed, ran) = one("trust_agent", r#"{"pane":"%4"}"#, vec![("agent wait", Ok(r#"{"state":"idle"}"#))]);
         assert!(!failed && text == "trusted the folder; the agent in %4 is idle", "{text}");
-        assert_eq!(words(&ran[0]), "agent trust --json 4");
-        assert_eq!(words(&ran[1]), "agent wait --json --until idle,working,done,error --timeout 30 4");
+        assert_eq!(words(&ran[1]), "agent trust --json 4");
+        assert_eq!(words(&ran[2]), "agent wait --json --until idle,working,done,error --timeout 3 4");
+        // the record is gone for a moment as the agent goes on: the event says it is back
+        let gone = vec![("agent wait", Err("agent_not_running: pane 4 has no agent record")), ("api-seq", Ok("7\n"))];
+        let (text, failed, ran) = one("trust_agent", r#"{"pane":"4"}"#, gone);
+        assert!(!failed && text == "trusted the folder; the agent in %4 is idle", "{text}");
+        assert!(words(&ran[3]).starts_with("events --wait agent-state-changed --match pane=%4 --match state=idle --since 7 --timeout "), "{}", words(&ran[3]));
         let (text, failed, _) = one("trust_agent", r#"{"pane":"4"}"#, vec![("agent trust", Err("permission_denied: agent trust is off: set agent-auto-trust on"))]);
         assert!(failed && text.starts_with("permission_denied:"), "{text}");
     }
