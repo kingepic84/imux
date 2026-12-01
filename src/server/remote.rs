@@ -337,6 +337,10 @@ pub(super) fn is_read_only(command: &str) -> bool {
             | "list-keys"
             | "lsk"
             | "show-hooks"
+            | "show-options"
+            | "show"
+            | "show-window-options"
+            | "showw"
             | "api-agent-list"
             | "api-agent-get"
             | "api-agent-resolve"
@@ -1383,7 +1387,7 @@ mod tests {
 
     #[test]
     fn only_looking_commands_are_read_only() {
-        for c in ["list-sessions", "lsw", "list-panes", "has-session", "list-clients"] {
+        for c in ["list-sessions", "lsw", "list-panes", "has-session", "list-clients", "show-options", "show-window-options", "showw"] {
             assert!(is_read_only(c), "{c}");
         }
         for c in ["send-keys", "kill-pane", "new-window", "split-window", "select-pane", "rename-window", "display-message", "capture-pane"] {

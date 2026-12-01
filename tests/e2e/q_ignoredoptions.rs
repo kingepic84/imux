@@ -21,6 +21,13 @@ fn q_ignoredoptions() {
     t.ok("what was set is shown", e.out(&["show-window-options", "-v", "allow-rename"]).trim() == "on");
     e.run(&["set", "-gu", "allow-rename"]);
     t.ok("unset goes back", e.out(&["show-window-options", "-v", "allow-rename"]).trim() == "off");
+    t.section("from a pane, with command-from-panes as it is by default");
+    // a file manager reads these at its start and stops if the read fails; writing stays refused
+    let cmd = format!("$BIN show-window-options -v allow-rename > {r}/read 2>&1; $BIN set-window-option automatic-rename off > {r}/write 2>&1; echo done > {r}/done", r = e.dir.display());
+    e.run(&["new-window", "-d", "-t", "io", &cmd]);
+    t.ok("the pane finished", wait_until(std::time::Duration::from_secs(10), || e.read("done").trim() == "done"));
+    t.ok("it can read an option", e.read("read").trim() == "off");
+    t.ok("it cannot set one", e.read("write").contains("not allowed from a pane"));
     e.kill_server();
     t.finish();
 }
