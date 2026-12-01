@@ -36,6 +36,7 @@ mod m14_worktree;
 mod q_closefocus;
 mod q_histfile;
 mod q_american;
+mod q_ignoredoptions;
 mod q_attachflags;
 mod q_bracekeys;
 mod q_checkwt;

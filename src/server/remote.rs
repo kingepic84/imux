@@ -863,6 +863,7 @@ impl Server {
                         .or_else(|| self.options.user(one).map(str::to_string))
                         .or_else(|| self.options.value_text(one).map(str::to_string))
                     {
+                        .or_else(|| self.options.ignored_value(one))
                         Some(v) if f.has('v') => Ok(format!("{v}\n")),
                         Some(v) => Ok(format!("{one} {}\n", option_text(&v))),
                         None if f.has('q') => Ok(String::new()),

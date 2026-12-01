@@ -355,6 +355,50 @@ const ACCEPTED_AND_IGNORED: &[&str] = &[
 ];
 
 /// tmux spells some option names with "colour"; imux spells them "color" and still accepts the old
+/// What tmux 3.5a shows for an accepted option nobody has set (the ones whose value does not
+/// depend on the machine). A program that reads one, as a file manager does `allow-rename` to
+/// decide whether it may set the title, gets this and not an error.
+const IGNORED_DEFAULTS: &[(&str, &str)] = &[
+    ("activity-action", "other"),
+    ("aggressive-resize", "off"),
+    ("allow-passthrough", "off"),
+    ("allow-rename", "off"),
+    ("allow-set-title", "on"),
+    ("alternate-screen", "on"),
+    ("assume-paste-time", "1"),
+    ("backspace", "C-?"),
+    ("copy-mode-current-match-style", "bg=magenta,fg=black"),
+    ("copy-mode-mark-style", "bg=red,fg=black"),
+    ("copy-mode-match-style", "bg=cyan,fg=black"),
+    ("cursor-color", "none"),
+    ("cursor-style", "default"),
+    ("default-command", ""),
+    ("destroy-unattached", "off"),
+    ("detach-on-destroy", "on"),
+    ("exit-empty", "on"),
+    ("exit-unattached", "off"),
+    ("extended-keys", "off"),
+    ("extended-keys-format", "xterm"),
+    ("fill-character", ""),
+    ("history-file", ""),
+    ("key-table", "root"),
+    ("lock-after-time", "0"),
+    ("lock-command", "lock -np"),
+    ("main-pane-height", "24"),
+    ("main-pane-width", "80"),
+    ("message-limit", "1000"),
+    ("message-line", "0"),
+    ("other-pane-height", "0"),
+    ("other-pane-width", "0"),
+    ("pane-border-indicators", "colour"),
+    ("prompt-history-limit", "100"),
+    ("renumber-windows", "off"),
+    ("scroll-on-clear", "on"),
+    ("status-keys", "emacs"),
+    ("wrap-search", "on"),
+    ("xterm-keys", "on"),
+];
+
 /// spelling. A user option (`@name`) is never rewritten.
 fn canonical(name: &str) -> std::borrow::Cow<'_, str> {
     if !name.starts_with('@') && name.contains("colour") {
@@ -394,6 +438,8 @@ pub struct Options {
     /// `status-format[0..5]`: the text of whole status rows, unset until given.
     status_format: [Option<String>; STATUS_FORMATS],
 }
+    /// What `set` gave the options that are accepted and ignored, so reading one back says it.
+    ignored: BTreeMap<String, String>,
 
 /// Rows `status-format` has (the most rows a status bar can have).
 pub const STATUS_FORMATS: usize = 5;
@@ -498,7 +544,7 @@ impl Options {
                 (def.name, Entry { def, value, reads: Cell::new(0), set_by_user: false, text: def.default.to_string() })
             })
             .collect();
-        Options { entries, user: BTreeMap::new(), status_format: Default::default() }
+        Options { entries, user: BTreeMap::new(), status_format: Default::default(), ignored: BTreeMap::new() }
     }
 
     /// `set status-format[N] text`; `None` clears the row. A bare `status-format` is row 0.
@@ -580,6 +626,19 @@ impl Options {
         let name = &*canonical(name);
         if name.starts_with('@') || accepted_and_ignored(name) {
             return Ok(Set::Ignored);
+            // an array element (`user-keys[1]`) is not kept
+            if !name.contains('[') && ACCEPTED_AND_IGNORED.contains(&name) {
+                match value {
+                    None => {
+                        self.ignored.remove(name);
+                    }
+                    Some(v) => {
+                        let old = self.ignored.get(name).filter(|_| append).map_or("", String::as_str);
+                        let text = crate::sanitize::clean(&format!("{old}{v}"));
+                        self.ignored.insert(name.to_string(), text);
+                    }
+                }
+            }
         }
         let entry = self.entries.get_mut(name).ok_or_else(|| format!("unknown option: {name}"))?;
         let text = match (value, append, &entry.value) {
@@ -608,6 +667,13 @@ impl Options {
     }
 
     /// Whether a `set` has given the option a value (`set -o` leaves such an option alone).
+    /// The value of an option that is accepted and ignored: what `set` gave it, else what tmux
+    /// shows for it, if that is known.
+    pub fn ignored_value(&self, name: &str) -> Option<String> {
+        let name = &*canonical(name);
+        self.ignored.get(name).cloned().or_else(|| IGNORED_DEFAULTS.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
+    }
+
     pub fn was_set(&self, name: &str) -> bool {
         self.entries.get(&*canonical(name)).is_some_and(|e| e.set_by_user)
     }
@@ -835,6 +901,22 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn an_ignored_option_reads_back_what_was_set_or_what_tmux_shows() {
+        let mut o = Options::new();
+        for (name, _) in IGNORED_DEFAULTS {
+            assert!(ACCEPTED_AND_IGNORED.contains(name), "{name} is not an accepted option");
+        }
+        assert_eq!(o.ignored_value("allow-rename").as_deref(), Some("off"));
+        assert_eq!(o.ignored_value("default-terminal"), None, "depends on the machine: not guessed");
+        o.set("allow-rename", Some("on"), false).unwrap();
+        assert_eq!(o.ignored_value("allow-rename").as_deref(), Some("on"));
+        o.set("allow-rename", None, false).unwrap();
+        assert_eq!(o.ignored_value("allow-rename").as_deref(), Some("off"));
+        o.set("user-keys[3]", Some("x"), false).unwrap();
+        assert_eq!(o.ignored_value("user-keys[3]"), None);
+    }
+
     fn a_user_option_is_stored_appended_and_unset() {
         let mut o = Options::new();
         o.set_user("@theme", Some("mocha"), false, false).unwrap();

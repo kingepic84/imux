@@ -5828,7 +5828,7 @@ Some options that other programs' configuration files set, and that imux does no
 .B allow\-rename
 and a few dozen more), are accepted by
 .BR set ,
-hold no value and are not listed by
+do nothing and are not listed by
 .BR show\-options .
 An array option may carry an index
 .RB ( user\-keys[0] ).
@@ -5875,6 +5875,11 @@ A link to the
 .B imux
 program, in a directory of mode 0700 owned by you, made by the server when it starts a pane with
 .B tmux\-compat
+Asked for by name, one answers what was set, or else what tmux shows for it when that does not
+depend on the machine (so a program that reads
+.B allow\-rename
+at its start gets
+.BR off ).
 on; a file or directory in its place is left alone and the pane gets no link.
 .TP
 .I ~/.local/state/imux/autosave.imux
