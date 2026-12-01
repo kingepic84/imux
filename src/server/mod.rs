@@ -1568,6 +1568,11 @@ impl Server {
             Command::MoveWindowTo => return self.open_prompt(client, PromptKind::MoveTo),
             Command::ShowOptions => return self.show_options(client),
             Command::SetWindowOption { name, op, target } => return self.set_window_option_for(client, si, name, *op, target.as_deref()),
+            Command::Persist(crate::proto::PersistOp::Restore(name)) => return self.restore_asking(client, name.as_deref()),
+            Command::RestoreYes(name) => {
+                let text = self.persist_op(&crate::proto::PersistOp::Restore(name.clone())).unwrap_or_else(|e| e);
+                return self.show_message(client, text.trim_end().replace('\n', ", "));
+            }
             Command::Persist(op) => {
                 let text = self.persist_op(op).unwrap_or_else(|e| e);
                 return self.show_message(client, text.trim_end().replace('\n', ", "));

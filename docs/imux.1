@@ -2914,9 +2914,13 @@ after the prefix run
 .B save\-session resurrect
 and
 .B restore\-session resurrect
-and show the answer in the status line; each save replaces the last, and a session that is already
-running is left alone when it is restored, unless nobody has used it (a new server's empty
-session gives way to the saved one of the same name).
+and show the answer in the status line; each save replaces the last.
+A running session of the same name as a saved one is replaced when it is restored.
+If that session has been used, the key first asks
+.B "Overwrite session 'name'? (y/n)"
+and leaves it alone on anything but
+.BR y ;
+one nobody has used (a new server's empty session) gives way without a question.
 Other keys, other names or none at all are a matter for
 .B bind
 and
@@ -2937,10 +2941,24 @@ at most 64, not starting with a dot.
 .TP
 .BR restore\-session " [\fIname\fP], " "imux restore" " [\fIname\fP]"
 Add the sessions of a named snapshot, or of the autosave, to the running server.
-A session whose name is in use is left alone and counted in the reply, unless the running one is
-untouched (one window with one pane, a shell in front, nothing typed into it by a person or a
-script and no agent, which is what a new server starts with; what the shell printed by itself does
-not count): the saved session takes its place, and the clients in it move to the saved one.
+A running session of the same name is replaced: the saved session takes its place, the clients in
+it move to the saved one, and the reply counts the used sessions that were replaced.
+Run from the key
+.RB ( C\-r )
+or the
+.B :
+prompt, the command first asks
+.B "Overwrite session 'name'? (y/n)"
+when a session of that name has been used, that is when it is not untouched (one window with one
+pane, a shell in front, nothing typed into it by a person or a script and no agent, which is what
+a new server starts with; what the shell printed by itself does not count).
+.B "restore\-session \-y"
+never asks, and
+.B "imux restore"
+and a script do not either: running them is the confirmation.
+The restore that
+.B restore\-on\-start
+does when a new server starts replaces an untouched session only, and leaves a used one alone.
 A client must have attached once, since the pane size comes from it.
 .TP
 .BR list\-snapshots ", " "imux snapshots"
@@ -5804,6 +5822,11 @@ the directory
 .B repo\-wizard
 scans
 .TP
+.B repos\-depth
+levels below it that
+.B repo\-wizard
+searches for repositories (1 to 8, default 1)
+.TP
 .B worktree\-base
 empty: automatic
 .TP
@@ -5822,11 +5845,6 @@ default
 relative to the repository's parent
 .TP
 .B worktree\-branch\-format
-.B repos\-depth
-levels below it that
-.B repo\-wizard
-searches for repositories (1 to 8, default 1)
-.TP
 default
 .B #{name}
 .TP

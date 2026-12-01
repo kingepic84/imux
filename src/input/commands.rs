@@ -654,8 +654,10 @@ fn typed_words(words: &[String]) -> Result<Command, String> {
         },
         "restore-session" => match args {
             [] => Command::Persist(PersistOp::Restore(None)),
+            [yes] if yes == "-y" => Command::RestoreYes(None),
             [snapshot] => Command::Persist(PersistOp::Restore(Some(snapshot.clone()))),
-            _ => return Err(format!("usage: {name} [name]")),
+            [yes, snapshot] if yes == "-y" => Command::RestoreYes(Some(snapshot.clone())),
+            _ => return Err(format!("usage: {name} [-y] [name]")),
         },
         "list-snapshots" => no_args(name, args, Command::Persist(PersistOp::List))?,
         "delete-snapshot" => match args {
@@ -871,6 +873,8 @@ mod tests {
         assert_eq!(ok("save-session work"), Command::Persist(PersistOp::Save(Some("work".to_string()))));
         assert_eq!(ok("restore-session"), Command::Persist(PersistOp::Restore(None)));
         assert_eq!(ok("restore-session work"), Command::Persist(PersistOp::Restore(Some("work".to_string()))));
+        assert_eq!(ok("restore-session -y"), Command::RestoreYes(None));
+        assert_eq!(ok("restore-session -y work"), Command::RestoreYes(Some("work".to_string())));
         assert_eq!(ok("list-snapshots"), Command::Persist(PersistOp::List));
         assert_eq!(ok("delete-snapshot old"), Command::Persist(PersistOp::Delete("old".to_string())));
         for bad in ["save-session a b", "restore-session a b", "list-snapshots x", "delete-snapshot", "delete-snapshot a b"] {

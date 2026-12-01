@@ -1,6 +1,6 @@
 //! A restore may replace a session of the same name that nobody has used (what a new server starts
 //! with, so a saved session called `0` can come back after `kill-server`), and the clients in it
-//! follow; a session that has been used is still left alone.
+//! follow; a session that has been used is replaced too when a restore is asked for (q_restoreover).
 //! (Found on a real run: `C-r` answered "1 left alone (name in use)" against the empty session.)
 use crate::support::*;
 use std::time::Duration;
@@ -69,9 +69,8 @@ fn q_restoreempty() {
     c.send_str("echo used-$((20+22))\r");
     t.ok("something is run in it", c.wait_seen("used-42", LONG));
     let r = e.all(&["restore", "snap"]);
-    t.matches("restore leaves it alone and says so", "restored 0 sessions, 1 left alone", &r);
-    t.ok("it keeps its one window", e.all(&["list-windows", "-t", "zero"]).lines().count() == 1);
-    t.ok("and what was run is still on the screen", c.wait_seen("used-42", LONG));
+    t.matches("restore replaces it, as a restore that is asked for does (q_restoreover)", "restored 1 session \\(1 replaced a used session\\)", &r);
+    t.ok("it has the saved two windows", e.all(&["list-windows", "-t", "zero"]).lines().count() == 2);
     c.send(b"\x02d");
     c.wait_exit(LONG);
     e.kill_server();

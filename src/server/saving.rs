@@ -205,20 +205,15 @@ impl Server {
                 Ok(format!("saved {n} session{} as {}\n", plural(n), name.as_deref().unwrap_or("autosave")))
             }
             PersistOp::Restore(name) => {
-                let snap = match name {
-                    Some(name) => store.load_named(name).map_err(|e| e.to_string())?,
-                    None => store
-                        .load_autosave()
-                        .map_err(|e| e.to_string())?
-                        .ok_or_else(|| "no autosave to restore".to_string())?,
-                };
+                let snap = self.load_snapshot(name.as_deref())?;
                 if self.size.is_none() {
                     return Err("attach a client first".to_string());
                 }
-                let (restored, skipped) = self.restore(&snap);
+                let (restored, skipped, replaced) = self.restore(&snap, true);
                 self.dirty = true;
                 let left = if skipped > 0 { format!(", {skipped} left alone (name in use)") } else { String::new() };
-                Ok(format!("restored {restored} session{}{left}\n", plural(restored)))
+                let took = if replaced > 0 { format!(" ({replaced} replaced a used session)") } else { String::new() };
+                Ok(format!("restored {restored} session{}{took}{left}\n", plural(restored)))
             }
             PersistOp::List => {
                 let names = store.list_named().map_err(|e| e.to_string())?;
@@ -229,6 +224,38 @@ impl Server {
                 Ok(format!("deleted {name}\n"))
             }
         }
+    }
+}
+
+impl Server {
+    /// The snapshot a restore reads: the named one, or else the last autosave.
+    fn load_snapshot(&self, name: Option<&str>) -> Result<crate::persist::Snapshot, String> {
+        let Some(store) = &self.store else { return Err("sessions are not saved: no state directory".to_string()) };
+        match name {
+            Some(name) => store.load_named(name).map_err(|e| e.to_string()),
+            None => store.load_autosave().map_err(|e| e.to_string())?.ok_or_else(|| "no autosave to restore".to_string()),
+        }
+    }
+
+    /// `restore-session` from a key or the prompt: replaces what it has to at once, but asks first
+    /// when a session that has been used has the name of a saved one (`restore-session -y` is the
+    /// answer yes). `imux restore` and the commands of a script do not ask: running them is the
+    /// confirmation, as it is for `kill-session`.
+    pub(super) fn restore_asking(&mut self, client: usize, name: Option<&str>) {
+        let way = self.load_snapshot(name).map(|snap| self.used_sessions_in_the_way(&snap)).unwrap_or_default();
+        if way.is_empty() {
+            let text = self.persist_op(&PersistOp::Restore(name.map(str::to_string))).unwrap_or_else(|e| e);
+            return self.show_message(client, text.trim_end().replace('\n', ", "));
+        }
+        // the label is a format: `#` is doubled so that a session's name is never one
+        let shown: Vec<String> = way.iter().map(|n| format!("'{}'", crate::sanitize::clean(n).replace('#', "##"))).collect();
+        let label = format!("Overwrite {} {}? (y/n)", if way.len() == 1 { "session" } else { "sessions" }, shown.join(", "));
+        let template = match name {
+            Some(name) => format!("restore-session -y {name}"),
+            None => "restore-session -y".to_string(),
+        };
+        let spec = crate::input::bindings::AskSpec { label: Some(label), initial: None, template, confirm: true, single: false };
+        self.open_ask(client, &spec);
     }
 }
 

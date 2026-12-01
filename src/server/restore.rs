@@ -270,23 +270,33 @@ impl Server {
         }
     }
 
-    /// Recreate the sessions of `snap`; returns how many came back and how many were left out
-    /// because a session of that name already runs. Failures are per window.
-    pub(super) fn restore(&mut self, snap: &Snapshot) -> (usize, usize) {
+    /// Recreate the sessions of `snap`; returns how many came back, how many were left out because
+    /// a session of that name already runs, and how many of those that came back took the place of
+    /// one that had been used. An unused session of the name always gives way; a used one gives
+    /// way only with `overwrite` (a restore someone asked for, not the one a new server does by
+    /// itself), and is otherwise left alone. Failures are per window.
+    pub(super) fn restore(&mut self, snap: &Snapshot, overwrite: bool) -> (usize, usize, usize) {
         let rules = self.restore_rules();
-        let (mut restored, mut skipped) = (0, 0);
+        let (mut restored, mut skipped, mut replaced) = (0, 0, 0);
         let mut recent = None;
         // The panes of every window that came back, in layout order, by their place in the snapshot.
         let mut placed: std::collections::HashMap<(usize, usize), Vec<PaneId>> = std::collections::HashMap::new();
         for (i, saved) in snap.sessions.iter().enumerate() {
             // A session of that name that nobody has used (the empty one a new server starts with)
-            // gives way to the saved one; one that has been used is left alone.
+            // gives way to the saved one; one that has been used does too when the restore was
+            // asked for, and is otherwise left alone.
             let mut replaces = None;
+            let mut was_used = false;
             if !saved.name.is_empty()
                 && let Some(old) = self.sessions.iter().find(|s| s.name == saved.name)
             {
                 match self.why_session_is_used(old) {
                     None => replaces = Some(old.id),
+                    Some(why) if overwrite => {
+                        log::info(&format!("restore: session {:?} was used ({why}) and is replaced", saved.name));
+                        replaces = Some(old.id);
+                        was_used = true;
+                    }
                     Some(why) => {
                         log::info(&format!("restore: session {:?} already exists, left alone: {why}", saved.name));
                         skipped += 1;
@@ -333,13 +343,29 @@ impl Server {
                 recent = Some(sid);
             }
             restored += 1;
+            if was_used {
+                replaced += 1;
+            }
         }
         if let Some(first) = self.sessions.first() {
             self.recent = recent.unwrap_or(first.id);
         }
         self.relink_spawned(snap, &placed);
         self.relayout();
-        (restored, skipped)
+        (restored, skipped, replaced)
+    }
+
+    /// The names of the sessions of `snap` that a restore would replace although they have been
+    /// used: what a person is asked about first.
+    pub(super) fn used_sessions_in_the_way(&self, snap: &Snapshot) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for saved in snap.sessions.iter().filter(|s| !s.name.is_empty()) {
+            let used = self.sessions.iter().find(|s| s.name == saved.name).is_some_and(|old| self.why_session_is_used(old).is_some());
+            if used && !names.contains(&saved.name) {
+                names.push(saved.name.clone());
+            }
+        }
+        names
     }
 
     /// Give the restored panes the makers they had: a program that spawned panes can act on them
@@ -382,7 +408,7 @@ impl Server {
         }
         let Some(store) = &self.store else { return false };
         match store.load_autosave() {
-            Ok(Some(snap)) => self.restore(&snap).0 > 0,
+            Ok(Some(snap)) => self.restore(&snap, false).0 > 0,
             Ok(None) => false,
             Err(e) => {
                 log::error(&format!("restore: {e}"));

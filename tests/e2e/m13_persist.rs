@@ -99,7 +99,7 @@ fn m13_persist() {
         let r2 = e.run(&["restore", "snap1"]);
         let ls = e.run(&["ls"]);
         t.matches("restore reports the session", "restored 1 session", &r1.all());
-        t.matches("restoring again leaves the existing name alone", "left alone", &r2.all());
+        t.matches("restoring again replaces the used session of that name", "restored 1 session \\(1 replaced a used session\\)", &r2.all());
         t.matches("the restored session has its three windows", "work: 3 windows", &ls.all());
         t.ok("an allowed command runs again", wait_until(LONG, || pgrep("sleep 31337")));
         // the pane of the command that is not allowed has a shell at its prompt, and what would have

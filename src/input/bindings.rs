@@ -118,6 +118,8 @@ pub enum Command {
     ShowOptions,
     /// `save-session`, `restore-session`, `list-snapshots`, `delete-snapshot`.
     Persist(PersistOp),
+    /// `restore-session -y [name]`: a restore that replaces a used session of the same name without asking.
+    RestoreYes(Option<String>),
     /// `worktree [repo] name [base]`: a window on a new git worktree.
     Worktree(WorktreeArgs),
     /// `worktree-remove [--force] [repo] [name]`: remove a git worktree and close its window.
@@ -406,6 +408,7 @@ impl Command {
             Command::ShowOptions => "show-options".to_string(),
             Command::Persist(PersistOp::Save(name)) => format!("save-session {}", name.as_deref().unwrap_or("")).trim_end().to_string(),
             Command::Persist(PersistOp::Restore(name)) => format!("restore-session {}", name.as_deref().unwrap_or("")).trim_end().to_string(),
+            Command::RestoreYes(name) => format!("restore-session -y {}", name.as_deref().unwrap_or("")).trim_end().to_string(),
             Command::Persist(PersistOp::List) => "list-snapshots".to_string(),
             Command::Persist(PersistOp::Delete(name)) => format!("delete-snapshot {name}"),
             Command::Worktree(args) => format!("worktree {}", args.name).trim_end().to_string(),
