@@ -124,7 +124,7 @@ fn connect_raw(mode: Mode) -> io::Result<UnixStream> {
     Err(io::Error::new(io::ErrorKind::TimedOut, format!("server did not come up (see {} in the socket dir)", paths::log_file_name())))
 }
 
-pub use restart::restart_server;
+pub use restart::{after_upgrade, restart_server};
 
 pub fn kill_server() -> io::Result<()> {
     let mut stream = connect_raw(Mode::Attach)?;

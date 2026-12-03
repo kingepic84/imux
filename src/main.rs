@@ -64,6 +64,34 @@ fn last_lines(text: &str, lines: usize) -> String {
 /// inside itself. A process that merely inherited the variables of some other server (a test run
 /// with its own `$TMPDIR`, `-L other`) is not held back. `IMUX_ALLOW_NESTED=1` nests on purpose;
 /// the commands that only talk to the server are never held back.
+/// Homebrew installs imux but may not write to the home directory, so a Homebrew imux sets itself
+/// up (`imux setup --restart`) the first time it is started at a terminal after it was installed or
+/// upgraded. Not for other installs (the install script runs setup itself, and a build run from its
+/// directory must not take over the user's setup), not from a script, and not with `IMUX_NO_SETUP`
+/// set. Whatever comes of it, the client then starts.
+fn set_up_after_install() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let from_homebrew = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone()).to_string_lossy().contains("/Cellar/imux/");
+    let asked_not = std::env::var_os("IMUX_NO_SETUP").is_some_and(|v| !v.is_empty() && v != "0");
+    if !from_homebrew || asked_not || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return;
+    }
+    let Ok(state) = imux::persist::state_dir(|k| std::env::var_os(k)) else { return };
+    let marker = state.join(imux::setup::DONE_MARKER);
+    let version = env!("CARGO_PKG_VERSION");
+    if std::fs::read_to_string(&marker).is_ok_and(|done| done.trim() == version) {
+        return;
+    }
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "imux {version} is new here: running `imux setup` (IMUX_NO_SETUP=1 stops this)");
+    let done = std::process::Command::new(&exe).args(["setup", "--restart"]).status();
+    if !done.is_ok_and(|status| status.success()) {
+        // not tried again at every start: the reason has been printed
+        imux::setup::mark_done(&state);
+        let _ = writeln!(out, "imux setup did not finish: run it yourself once the cause is fixed");
+    }
+}
+
 fn unless_nested(attach: impl FnOnce() -> std::io::Result<i32>) -> std::io::Result<i32> {
     let inside = std::env::var_os("IMUX_ENV").is_some()
         && std::env::var_os("IMUX_SOCKET_PATH").is_none_or(|p| imux::paths::socket_path() == std::path::Path::new(&p));
@@ -218,9 +246,18 @@ fn run(args: &[String]) -> Result<i32, Failure> {
     let name_of = |m: &clap::ArgMatches| m.get_one::<String>("name").cloned();
     match matches.subcommand() {
         None if matches.get_flag("show_version") => print_to_stdout(&format!("imux {}\n", env!("CARGO_PKG_VERSION"))),
-        None => Ok(unless_nested(|| client::run(Mode::NewOrAttach, None))?),
-        Some(("new", m)) => Ok(unless_nested(|| client::create(cli::entry_from(m, true)))?),
-        Some(("attach", m)) => Ok(unless_nested(|| client::attach(cli::entry_from(m, false)))?),
+        None => Ok(unless_nested(|| {
+            set_up_after_install();
+            client::run(Mode::NewOrAttach, None)
+        })?),
+        Some(("new", m)) => Ok(unless_nested(|| {
+            set_up_after_install();
+            client::create(cli::entry_from(m, true))
+        })?),
+        Some(("attach", m)) => Ok(unless_nested(|| {
+            set_up_after_install();
+            client::attach(cli::entry_from(m, false))
+        })?),
         Some(("ls", _)) => Ok(client::list()?),
         Some(("kill-server", _)) => {
             client::kill_server()?;
@@ -417,7 +454,11 @@ fn run(args: &[String]) -> Result<i32, Failure> {
             if let Ok(dir) = imux::persist::state_dir(|k| std::env::var_os(k)) {
                 imux::setup::mark_done(&dir);
             }
-            print_to_stdout(&report)
+            let printed = print_to_stdout(&report)?;
+            if m.get_flag("restart") {
+                return Ok(client::after_upgrade()?);
+            }
+            Ok(printed)
         }
         Some(("doctor", _)) => Ok(client::doctor()?),
         Some(("check-config", m)) => Ok(client::check_config(&cli::check_config_words(m))?),

@@ -40,6 +40,7 @@ mod q_notify;
 mod q_ignoredoptions;
 mod q_reposdepth;
 mod q_tmuxident;
+mod q_upgrade;
 mod q_tmuxspell;
 mod q_restoreover;
 mod q_american;

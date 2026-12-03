@@ -1160,9 +1160,31 @@ where your agent reads skills from, and run
 .B imux doctor
 to see whether the file at the default place is there and the same.
 .TP
-.B imux setup [\-\-man\-dir dir] [\-\-skill\-path file] [\-\-claude\-dir dir] [\-\-shell name] [\-\-no\-man] [\-\-no\-skill] [\-\-no\-claude\-hooks] [\-\-no\-shell]
+.B imux setup [\-\-man\-dir dir] [\-\-skill\-path file] [\-\-claude\-dir dir] [\-\-shell name] [\-\-no\-man] [\-\-no\-skill] [\-\-no\-claude\-hooks] [\-\-no\-shell] [\-\-restart]
 Install the manpage, the agent skill, and a hook for Claude Code, and add one line to your shell
 startup file, unless they are already there.
+With
+.BR \-\-restart ,
+then restart a running server so that this imux is the one in use, without attaching to it: at once
+when every pane holds only shells at their prompts (a prompt's own helpers,
+.B gitstatusd
+and
+.BR starship ,
+do not count; a background job does), or an agent that is
+.B idle
+or
+.B done
+(its conversation is brought back); otherwise what is running is named (five at most) and you are
+asked, and with no terminal to ask on, or any answer but
+.BR y ,
+the server is left running.
+From inside a pane nothing is stopped: detach first.
+The install script runs it this way.
+A Homebrew install may not write to your home directory, so a Homebrew imux runs
+.B "imux setup \-\-restart"
+itself the first time it is started at a terminal after it was installed or upgraded;
+.B IMUX_NO_SETUP
+set to anything but empty or 0 stops that.
 The manpage, the skill, and the hook are built into this imux, so what is installed matches it.
 The manpage goes to
 .I dir/man1/imux.1

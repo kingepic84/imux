@@ -189,9 +189,171 @@ pub fn restart_server(yes: bool, detach: bool) -> io::Result<i32> {
     super::run(Mode::NewOrAttach, None)
 }
 
+/// The most running programs named before the rest are only counted.
+const NAMED: usize = 5;
+
+/// Whether a program's name is a shell's: a shell at its prompt loses nothing in a restart.
+fn is_shell(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name).trim_start_matches('-');
+    matches!(name, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "mksh" | "tcsh" | "csh" | "nu" | "pwsh" | "elvish" | "xonsh" | "login")
+}
+
+/// Whether a program under a shell is a helper of its prompt, which the next shell starts again by
+/// itself: `gitstatusd` (kept running by a zsh and bash theme; the name has the system after it, and
+/// may be cut short) and `starship`, which draws one prompt and ends.
+fn is_prompt_helper(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    name.starts_with("gitstatusd") || name == "starship"
+}
+
+/// The processes of the system as (pid, parent, name).
+fn processes() -> Vec<(i32, i32, String)> {
+    let Ok(out) = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let (pid, parent) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+            let name = words.collect::<Vec<_>>().join(" ");
+            Some((pid, parent, name.rsplit('/').next().unwrap_or("").to_string()))
+        })
+        .collect()
+}
+
+/// What a restart would end for good: the programs that are running in the panes, by name. A pane
+/// is idle when it holds only shells, or an agent that is `idle` or `done` (it is brought back
+/// with its conversation). `panes` is `pane_id`, `pane_dead`, `pane_pid`, `pane_current_command`,
+/// tab separated, one pane a line; `agents` is `agent list --json`.
+pub fn running(panes: &str, agents: &str, processes: &[(i32, i32, String)]) -> Vec<String> {
+    let agents = crate::jsonedit::parse(agents.trim()).ok();
+    let records = agents.as_ref().and_then(crate::jsonedit::Node::items).unwrap_or(&[]);
+    let mut found = Vec::new();
+    for line in panes.lines() {
+        let mut parts = line.split('\t');
+        let (Some(id), Some(dead), Some(pid)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let command = parts.next().unwrap_or("");
+        if dead == "1" {
+            continue;
+        }
+        let field = |r: &crate::jsonedit::Node, key: &str| r.member(key).and_then(crate::jsonedit::Node::str).map(str::to_string);
+        if let Some(record) = records.iter().find(|r| field(r, "pane").as_deref() == Some(id)) {
+            let state = field(record, "state").unwrap_or_default();
+            if state != "idle" && state != "done" {
+                found.push(format!("{} ({state}, pane {id})", field(record, "agent").unwrap_or_else(|| command.to_string())));
+            }
+            continue;
+        }
+        // everything started from the pane's own program, background jobs too
+        let Ok(root) = pid.parse::<i32>() else { continue };
+        let mut under = vec![root];
+        let mut names = Vec::new();
+        let mut at = 0;
+        while at < under.len() && under.len() < 4096 {
+            for (child, parent, name) in processes {
+                if *parent == under[at] && !under.contains(child) {
+                    under.push(*child);
+                    names.push(name.clone());
+                }
+            }
+            at += 1;
+        }
+        // the pane's own program, when it is not a shell (`new-window vim`)
+        if !command.is_empty() && !names.iter().any(|n| n == command) {
+            names.push(command.to_string());
+        }
+        found.extend(names.into_iter().filter(|n| !n.is_empty() && !is_shell(n) && !is_prompt_helper(n)).map(|n| format!("{n} (pane {id})")));
+    }
+    found
+}
+
+/// The running programs as one line: at most `NAMED`, then how many more.
+pub fn listed(running: &[String]) -> String {
+    let mut text = running.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+    if running.len() > NAMED {
+        text.push_str(&format!(", and {} more", running.len() - NAMED));
+    }
+    crate::sanitize::clean(&text)
+}
+
+/// A line from the terminal, also when the standard input is a pipe (`curl ... | bash`): `None`
+/// when there is no terminal to ask on.
+fn answer_from_terminal(question: &str) -> Option<String> {
+    if !io::stdout().is_terminal() {
+        return None;
+    }
+    let mut answer = String::new();
+    if io::stdin().is_terminal() {
+        say(question);
+        io::stdin().lock().read_line(&mut answer).ok()?;
+    } else {
+        let tty = std::fs::File::open("/dev/tty").ok()?;
+        say(question);
+        io::BufReader::new(tty).read_line(&mut answer).ok()?;
+    }
+    Some(answer)
+}
+
+/// After an install or an upgrade: restart a running server so that this imux is the one in use,
+/// without attaching to it. At once when nothing would be lost; else the running programs are
+/// named and the user is asked. From inside a pane nothing is stopped.
+pub fn after_upgrade() -> io::Result<i32> {
+    match super::connect_raw(Mode::Attach) {
+        Ok(stream) => drop(stream),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    }
+    if inside_a_pane() {
+        say("the server was not restarted: this shell runs inside it. Detach (prefix d), then run `imux restart-server`.\n");
+        return Ok(0);
+    }
+    let held = held();
+    let panes = ask(&["list-panes", "-a", "-F", "#{pane_id}\t#{pane_dead}\t#{pane_pid}\t#{pane_current_command}"]);
+    let agents = ask(&["api-agent-list"]);
+    let sure = held.as_ref().is_some_and(|h| h.autosave && h.restore);
+    let busy = match (&panes, &agents) {
+        (Ok(panes), Ok(agents)) if sure => Some(running(panes, agents, &processes())),
+        _ => None,
+    };
+    if busy.as_ref().is_some_and(Vec::is_empty) {
+        return restart_server(true, true);
+    }
+    let why = match &busy {
+        Some(list) => format!("These are running and would end: {}.\n", listed(list)),
+        None => describe(&held, None),
+    };
+    say(&why);
+    match answer_from_terminal("Restart the server now? [y/N] ") {
+        Some(answer) if is_yes(&answer) => restart_server(true, true),
+        _ => {
+            say("the server was not restarted: run `imux restart-server` when you are ready\n");
+            Ok(0)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_would_be_lost_is_running() {
+        let proc = |pid, parent, name: &str| (pid, parent, name.to_string());
+        let processes = [proc(11, 10, "sleep"), proc(21, 20, "zsh"), proc(22, 21, "vim"), proc(31, 30, "claude"), proc(41, 40, "claude")];
+        let panes = "%0\t0\t1\tzsh\n%1\t0\t10\tzsh\n%2\t0\t20\tzsh\n%3\t0\t30\tclaude\n%4\t0\t40\tclaude\n%5\t1\t50\tmake\n%6\t0\t60\thtop\n";
+        let agents = r#"[{"pane":"%3","agent":"claude-code","state":"idle"},{"pane":"%4","agent":"claude-code","state":"working"}]"#;
+        assert_eq!(
+            running(panes, agents, &processes),
+            // %0 a shell, %1 a background job, %2 below a second shell, %3 an idle agent (kept),
+            // %4 a working one, %5 dead, %6 the pane's own program
+            ["sleep (pane %1)", "vim (pane %2)", "claude-code (working, pane %4)", "htop (pane %6)"]
+        );
+        assert!(running("%0\t0\t1\t-zsh\n", "[]", &processes).is_empty());
+        // a prompt's own helpers come back with the next shell
+        let helpers = [proc(71, 70, "gitstatusd-linu"), proc(72, 70, "starship"), proc(73, 70, "ssh-agent")];
+        assert_eq!(running("%7\t0\t70\tzsh\n", "[]", &helpers), ["ssh-agent (pane %7)"]);
+        let many: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
+        assert_eq!(listed(&many), "p0, p1, p2, p3, p4, and 3 more");
+    }
 
     #[test]
     fn sessions_and_windows_are_counted_from_one_number_per_session() {

@@ -9,7 +9,10 @@
 //! `settings.json`, once the plugin is registered: the hooks that an earlier imux put there go (the
 //! plugin replaces them), and one permission rule comes, for the tool that closes panes.
 //! This is the only place imux writes outside its own state directory, and only when the user runs
-//! the command. A file that is a symlink is left alone (a dotfiles manager owns it), one that
+//! it, or a Homebrew imux runs it the first time it is started after an install or an upgrade
+//! (`set_up_after_install` in `main.rs`; Homebrew itself may not write there), which `IMUX_NO_SETUP`
+//! stops.
+//! A file that is a symlink is left alone (a dotfiles manager owns it), one that
 //! differs from this imux's copy is brought up to date, and one that is the same is not touched.
 //! The shell startup file gets one line, `eval "$(imux init zsh)"` (or the shell's own spelling),
 //! added once at the end.

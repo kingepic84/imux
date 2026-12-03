@@ -652,6 +652,7 @@ pub fn tree() -> Command {
                 .arg(Arg::new("no-claude-hooks").long("no-claude-hooks").action(ArgAction::SetTrue).help("leave Claude Code's hooks alone"))
                 .arg(Arg::new("shell").long("shell").value_name("name").help("the shell whose startup file gets the imux init line (default: $SHELL)"))
                 .arg(Arg::new("no-shell").long("no-shell").action(ArgAction::SetTrue).help("leave the shell startup file alone"))
+                .arg(Arg::new("restart").long("restart").action(ArgAction::SetTrue).help("then restart a running server without attaching: at once when only shells and idle agents are in it, else after asking")),
         )
         .subcommand(Command::new("doctor").about("report why pictures and the status line look the way they do"))
         .subcommand(shell("completions", "print a completion script for a shell"))
