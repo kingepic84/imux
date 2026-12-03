@@ -5753,6 +5753,46 @@ and at most five in ten seconds; nothing else a pane prints reaches the terminal
 (progress reports and other marks) is not a notification.
 Off, none are passed on.
 .TP
+.B allow\-passthrough
+.BR on ,
+.B all
+or
+.BR off :
+whether some of what a program wraps in a passthrough envelope for the terminal is sent on to the
+attached terminals.
+Until it is set it reads
+.B on
+and nothing is sent on; set it to
+.B on
+(in the configuration file, say) or
+.B all
+for that.
+It is one setting for the whole server.
+Pictures and notifications do not need it, and
+.B off
+does not stop them.
+What goes on is progress
+.RB ( "OSC 9 ; 4" ),
+the tab color
+.RB ( "OSC 6 ; 1 ; bg" ),
+and, of
+.BR "OSC 1337" ,
+.BR SetMark ,
+.BR SetBadgeFormat ,
+.B SetUserVar
+and
+.BR RequestAttention ,
+which counts toward the limit of notifications.
+With
+.B on
+only a terminal that has the pane on screen is sent them, except that what takes a progress bar,
+color or badge away goes to every terminal on the session; with
+.B all
+every terminal on the session is sent them all.
+Nothing else is sent on: no sequence the terminal would answer, and none that reads or writes
+files.
+Sequences longer than 1024 bytes are dropped.
+.TP
 .B set\-clipboard
 .B external
 (default),

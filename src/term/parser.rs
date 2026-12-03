@@ -216,6 +216,12 @@ impl Perform for Performer<'_> {
             let joined: Vec<&[u8]> = params.iter().skip(from).copied().collect();
             String::from_utf8_lossy(&joined.join(&b';')).into_owned()
         };
+        if g.wrapped
+            && let Some(forward) = super::forward::sequence(params)
+        {
+            g.events.push(Event::Forward(forward));
+            return;
+        }
         match *code {
             b"0" | b"1" | b"2" => {
                 // Titles are shown in status lines and handed to hooks, scripts and plugins: no

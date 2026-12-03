@@ -181,6 +181,10 @@ const DEFS: &[Def] = &[
     Def { name: "pane-base-index", kind: Kind::Num(0, 1000), default: "0" },
     // desktop notifications a program in a pane asks the terminal for (OSC 9, OSC 777)
     Def { name: "allow-notifications", kind: Kind::Bool, default: "on" },
+    // Reads `on` before anyone sets it: a passthrough envelope is always unwrapped here, and
+    // programs ask before they send pictures in one. Sending anything on to the outer terminal
+    // takes a `set` (see `Server::forward_passthrough`).
+    Def { name: "allow-passthrough", kind: Kind::Choice(&["off", "on", "all"]), default: "on" },
     Def { name: "set-clipboard",kind: Kind::Choice(&["on", "external", "off"]), default: "external" },
     Def { name: "copy-command", kind: Kind::Str, default: COPY_COMMAND },
     Def { name: "default-shell", kind: Kind::Str, default: "" },
@@ -300,7 +304,6 @@ const ACCEPTED_AND_IGNORED: &[&str] = &[
     "default-terminal",
     "terminal-overrides",
     "terminal-features",
-    "allow-passthrough",
     "extended-keys",
     "renumber-windows",
     "activity-action",
@@ -365,9 +368,6 @@ const ACCEPTED_AND_IGNORED: &[&str] = &[
 const IGNORED_DEFAULTS: &[(&str, &str)] = &[
     ("activity-action", "other"),
     ("aggressive-resize", "off"),
-    // on, unlike the multiplexer's own default: a passthrough envelope is always unwrapped here, and
-    // programs ask before they send pictures in one
-    ("allow-passthrough", "on"),
     ("allow-rename", "off"),
     ("allow-set-title", "on"),
     ("alternate-screen", "on"),

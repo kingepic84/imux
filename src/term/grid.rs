@@ -71,6 +71,8 @@ pub enum Event {
     /// A desktop notification asked for with `OSC 9` (no title) or `OSC 777 ; notify` (with one),
     /// both texts cleaned and cut.
     Notify { title: Option<String>, body: String },
+    /// A sequence from inside a passthrough envelope that `forward-passthrough` may send on.
+    Forward(super::forward::Forward),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -122,6 +124,8 @@ pub struct Grid {
     pub cell_px: (u16, u16),
     pub(super) replies: Vec<u8>,
     pub(super) events: Vec<Event>,
+    /// What is being read came out of a passthrough envelope.
+    pub(super) wrapped: bool,
     /// Decoded images that cells' `tile` ids refer to.
     pub images: Store,
     /// Data of a Sixel string being received, while its DCS is open.
@@ -199,6 +203,7 @@ impl Grid {
             cell_px: (0, 0),
             replies: Vec::new(),
             events: Vec::new(),
+            wrapped: false,
             images: Store::new(DEFAULT_BUDGET),
             sixel: None,
             sixel_overflow: false,

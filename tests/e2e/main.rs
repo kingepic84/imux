@@ -36,6 +36,7 @@ mod m14_worktree;
 mod q_agenttrust;
 mod q_closefocus;
 mod q_histfile;
+mod q_forward;
 mod q_notify;
 mod q_ignoredoptions;
 mod q_reposdepth;

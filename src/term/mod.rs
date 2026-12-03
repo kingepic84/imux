@@ -1,5 +1,6 @@
 pub mod cell;
 mod clip;
+pub mod forward;
 pub mod grid;
 mod images;
 pub mod marks;
@@ -228,6 +229,7 @@ impl Terminal {
     }
 
     fn piece(&mut self, piece: Piece<'_>, depth: usize) {
+        self.grid.wrapped = self.nested > 0;
         match piece {
             Piece::Pass(b) => {
                 let b = self.osc_guard.pass(b);

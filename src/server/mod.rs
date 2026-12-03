@@ -89,6 +89,7 @@ use crate::session::agent;
 use crate::session::{Pane, Session, Window};
 use crate::shell::{self, ShellKind};
 use crate::term::Terminal;
+use crate::term::forward::Forward;
 use crate::term::grid::{Event, MouseMode};
 use crate::tty::signal::{self, SignalPipe};
 use crate::tty::{ctx, proc, pty, read_some};
@@ -2291,6 +2292,10 @@ impl Server {
                     Some(bytes) => bytes,
                     None => continue,
                 },
+                Event::Forward(forward) => {
+                    self.forward_passthrough(id, forward);
+                    continue;
+                }
                 Event::Agent(report) => {
                     // a title printed before the report is looked at before it
                     if let Some(title) = title.take() {
@@ -2328,21 +2333,62 @@ impl Server {
         if !self.options.flag("allow-notifications") {
             return None;
         }
-        let now = Instant::now();
-        while self.notified.front().is_some_and(|at| now.duration_since(*at) >= NOTICE_SPAN) {
-            self.notified.pop_front();
-        }
-        if self.notified.len() >= NOTICES {
-            log::debug(&format!("pane {pane}: notification dropped, too many in a short time"));
+        if !self.may_disturb(pane) {
             return None;
         }
-        self.notified.push_back(now);
         Some(match title {
             // `;` ends the title in that sequence
             Some(title) => format!("\x1b]777;notify;{};{body}\x07", title.replace(';', ",")),
             None => format!("\x1b]9;{body}\x07"),
         }
         .into_bytes())
+    }
+
+    /// Whether a pane may ask for the user's attention now: no more than `NOTICES` notifications
+    /// and attention requests together go out in `NOTICE_SPAN`.
+    fn may_disturb(&mut self, pane: PaneId) -> bool {
+        let now = Instant::now();
+        while self.notified.front().is_some_and(|at| now.duration_since(*at) >= NOTICE_SPAN) {
+            self.notified.pop_front();
+        }
+        if self.notified.len() >= NOTICES {
+            log::debug(&format!("pane {pane}: notification dropped, too many in a short time"));
+            return false;
+        }
+        self.notified.push_back(now);
+        true
+    }
+
+    /// Send a listed sequence from a passthrough envelope on, when `allow-passthrough` has been
+    /// set to `on` or `all`: to the terminals that have the pane on screen, or, with `all` and for
+    /// one that takes something away, to all that look at its session.
+    fn forward_passthrough(&mut self, pane: PaneId, forward: Forward) {
+        let everywhere = match self.options.text("allow-passthrough") {
+            "all" => true,
+            "on" if self.options.was_set("allow-passthrough") => false,
+            _ => return,
+        };
+        let Some(session) = self.sessions.iter().find(|s| s.window_of(pane).is_some()) else { return };
+        let on_screen = session.window_of(pane).is_some_and(|wi| {
+            wi == session.current && session.windows[wi].layout.zoomed().is_none_or(|z| z == pane)
+        });
+        let session = session.id;
+        if !everywhere && !forward.clears && !on_screen {
+            return;
+        }
+        let ids: Vec<usize> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| c.session == session && c.size.is_some() && !c.closing)
+            .map(|(id, _)| *id)
+            .collect();
+        if ids.is_empty() || forward.attention && !self.may_disturb(pane) {
+            return;
+        }
+        let msg = ServerMsg::Output(forward.bytes);
+        for id in ids {
+            self.queue(id, &msg);
+        }
     }
 
     /// Remove a pane whose program exited (`reaped` is its exit code if already collected) or
