@@ -38,6 +38,7 @@ mod q_closefocus;
 mod q_histfile;
 mod q_ignoredoptions;
 mod q_reposdepth;
+mod q_tmuxident;
 mod q_tmuxspell;
 mod q_restoreover;
 mod q_american;

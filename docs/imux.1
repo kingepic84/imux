@@ -2563,8 +2563,29 @@ on (the default) every new pane has
 .B $TMUX_PANE
 (\fB%\fP and the pane's number),
 .BR $IMUX_SHIM_DIR ,
-and that directory first on
-.BR PATH .
+that directory first on
+.BR PATH ,
+and
+.B TERM_PROGRAM=tmux
+with
+.B TERM_PROGRAM_VERSION=3.4
+in place of the outer terminal's own, as a pane of that multiplexer has them
+.RB ( LC_TERMINAL " and " COLORTERM
+stay, and a value set with
+.B set\-environment
+or
+.B \-e
+wins).
+Without them
+.B $TMUX
+beside
+.B TERM_PROGRAM=iTerm.app
+reads as that terminal's own integration with the multiplexer, and programs switch features off
+(Claude Code its full\-screen renderer).
+A passthrough envelope is always unwrapped for pictures, and
+.B show\-options allow\-passthrough
+reads
+.BR on .
 The directory holds a link named
 .B tmux
 to the
@@ -5601,6 +5622,10 @@ or a
 flag gives a value is kept, and an empty option strips nothing.
 Capability hints such as
 .B TERM_PROGRAM
+(which
+.B tmux\-compat
+replaces, see
+.BR "Programs that look for a terminal multiplexer" )
 and
 .BR LC_TERMINAL ,
 .BR TERM ,

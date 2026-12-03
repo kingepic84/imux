@@ -12,7 +12,8 @@ fn q_ignoredoptions() {
     let r = e.run(&["show-window-options", "-v", "allow-rename"]);
     t.ok("allow-rename reads as off", r.code == 0 && r.out.trim() == "off");
     let r = e.run(&["show-options", "-gv", "allow-passthrough"]);
-    t.ok("so does allow-passthrough, by the other command", r.code == 0 && r.out.trim() == "off");
+    // on, not the other multiplexer's off: imux always unwraps a passthrough envelope
+    t.ok("allow-passthrough reads as on, by the other command", r.code == 0 && r.out.trim() == "on");
     let r = e.run(&["show-options", "-g", "allow-set-title"]);
     t.ok("without -v it shows the name too", r.code == 0 && r.out.trim() == "allow-set-title on");
     t.ok("a name that is not an option is still an error", e.run(&["show-options", "-gv", "no-such-option"]).code != 0);

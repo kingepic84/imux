@@ -1860,12 +1860,23 @@ impl Server {
         let path = earlier.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
         let shim_first = if path.is_empty() { dir.to_string_lossy().into_owned() } else { format!("{}:{path}", dir.display()) };
         let socket = paths::socket_path();
-        vec![
+        let mut env = vec![
             ("TMUX".to_string(), format!("{},{},0", socket.display(), std::process::id())),
             ("TMUX_PANE".to_string(), format!("%{pane}")),
             ("PATH".to_string(), shim_first),
             ("IMUX_SHIM_DIR".to_string(), dir.to_string_lossy().into_owned()),
-        ]
+        ];
+        // The rest of what that multiplexer says about a pane. Half of it is worse than none: a
+        // `$TMUX` beside the outer terminal's own `TERM_PROGRAM=iTerm.app` reads as that
+        // terminal's tmux integration, and programs then switch features off (Claude Code its
+        // full-screen renderer). A value the user gave (`set-environment`, `-e`) is left as it is.
+        let version = crate::config::format::COMPAT_VERSION;
+        for (name, value) in [("TERM_PROGRAM", "tmux"), ("TERM_PROGRAM_VERSION", version)] {
+            if !earlier.iter().any(|(k, _)| k == name) {
+                env.push((name.to_string(), value.to_string()));
+            }
+        }
+        env
     }
 
     pub(super) fn shell(&self) -> String {

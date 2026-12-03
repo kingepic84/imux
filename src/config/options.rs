@@ -179,7 +179,7 @@ const DEFS: &[Def] = &[
     Def { name: "word-separators", kind: Kind::Str, default: "" },
     Def { name: "base-index", kind: Kind::Num(0, 1000), default: "0" },
     Def { name: "pane-base-index", kind: Kind::Num(0, 1000), default: "0" },
-    Def { name: "set-clipboard", kind: Kind::Choice(&["on", "external", "off"]), default: "external" },
+    Def { name: "set-clipboard",kind: Kind::Choice(&["on", "external", "off"]), default: "external" },
     Def { name: "copy-command", kind: Kind::Str, default: COPY_COMMAND },
     Def { name: "default-shell", kind: Kind::Str, default: "" },
     Def { name: "shell-syntax", kind: Kind::Choice(&["auto", "posix", "fish", "nu", "pwsh"]), default: "auto" },
@@ -363,7 +363,9 @@ const ACCEPTED_AND_IGNORED: &[&str] = &[
 const IGNORED_DEFAULTS: &[(&str, &str)] = &[
     ("activity-action", "other"),
     ("aggressive-resize", "off"),
-    ("allow-passthrough", "off"),
+    // on, unlike the multiplexer's own default: a passthrough envelope is always unwrapped here, and
+    // programs ask before they send pictures in one
+    ("allow-passthrough", "on"),
     ("allow-rename", "off"),
     ("allow-set-title", "on"),
     ("alternate-screen", "on"),
