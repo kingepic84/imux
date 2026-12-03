@@ -7,6 +7,7 @@ use crate::image::sixel;
 use crate::log;
 
 const MAX_TITLE: usize = 1024;
+const MAX_NOTICE: usize = 512;
 
 /// Longest DCS query that is looked at; the rest of a longer one is dropped.
 const MAX_DCS_QUERY: usize = 256;
@@ -238,6 +239,25 @@ impl Perform for Performer<'_> {
                     g.events.push(Event::PromptStart);
                 }
             }
+            // A notification for the outer terminal. `OSC 9 ; <number> ; ...` is something else
+            // (progress and other marks of other terminals) and is not one.
+            b"9" => {
+                if params.get(1).is_some_and(|p| p.is_empty() || !p.iter().all(u8::is_ascii_digit)) {
+                    let body = notice_text(&rest(1));
+                    if !body.is_empty() {
+                        g.events.push(Event::Notify { title: None, body });
+                    }
+                }
+            }
+            b"777" => {
+                if params.get(1) == Some(&&b"notify"[..]) {
+                    let title = notice_text(&String::from_utf8_lossy(params.get(2).copied().unwrap_or_default()));
+                    let body = notice_text(&rest(3));
+                    if !title.is_empty() || !body.is_empty() {
+                        g.events.push(Event::Notify { title: Some(title), body });
+                    }
+                }
+            }
             b"52" => {
                 let target = params.get(1).map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default();
                 let data = params.get(2).map(|d| String::from_utf8_lossy(d).into_owned()).unwrap_or_default();
@@ -248,6 +268,14 @@ impl Perform for Performer<'_> {
             _ => {}
         }
     }
+}
+
+/// A text of a notification: it is shown by the system outside the terminal, so it has no control,
+/// C1 or bidirectional characters, and is not long.
+fn notice_text(text: &str) -> String {
+    let mut text = crate::sanitize::clean(text);
+    text.truncate(text.floor_char_boundary(MAX_NOTICE));
+    text
 }
 
 fn percent_decode(s: &str) -> String {

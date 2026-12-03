@@ -5718,6 +5718,19 @@ on macOS; on Linux the first of
 .BR wl\-copy " (under Wayland), " "xclip \-selection clipboard" " and " "xsel \-b"
 that is installed, and nothing is run when there is none)
 .TP
+.B allow\-notifications
+pass the desktop notifications of programs in panes on to the attached terminals (on): what a
+program asks for with
+.B "OSC 9 ; text"
+or
+.BR "OSC 777 ; notify ; title ; text" ,
+plain or inside a passthrough envelope.
+imux sends the sequence itself, with the texts cleaned of control characters and cut at 512 bytes,
+and at most five in ten seconds; nothing else a pane prints reaches the terminal this way.
+.B "OSC 9 ; number"
+(progress reports and other marks) is not a notification.
+Off, none are passed on.
+.TP
 .B set\-clipboard
 .B external
 (default),

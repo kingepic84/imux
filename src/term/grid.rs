@@ -68,6 +68,9 @@ pub enum Event {
     Agent(super::status::Report),
     /// `OSC 133 ; A`: the shell is about to show a prompt.
     PromptStart,
+    /// A desktop notification asked for with `OSC 9` (no title) or `OSC 777 ; notify` (with one),
+    /// both texts cleaned and cut.
+    Notify { title: Option<String>, body: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -95,6 +95,9 @@ use crate::tty::{ctx, proc, pty, read_some};
 
 /// Longest terminal title (`set-titles`) sent to a client, in characters.
 const MAX_TERMINAL_TITLE: usize = 256;
+/// Notifications of panes passed on to the terminals: at most this many in this long.
+const NOTICES: usize = 5;
+const NOTICE_SPAN: Duration = Duration::from_secs(10);
 const LISTENER: Token = Token(0);
 const SIGNALS: Token = Token(2);
 const CLIENT_BASE: usize = 16;
@@ -274,6 +277,8 @@ struct Server {
     /// does not have yet.
     gaps: crate::compatlog::Tally,
     gaps_unsaved: u32,
+    /// When the last notifications of panes went out, for the limit on them.
+    notified: std::collections::VecDeque<Instant>,
     /// Session a new client attaches to: the one most recently switched to.
     recent: usize,
     next_pane: PaneId,
@@ -469,6 +474,7 @@ pub fn run() -> io::Result<()> {
         started: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         gaps: crate::persist::state_dir(|k| std::env::var_os(k)).map_or_else(|_| crate::compatlog::Tally::default(), |dir| crate::compatlog::Tally::load(&dir.join(crate::compatlog::FILE))),
         gaps_unsaved: 0,
+        notified: std::collections::VecDeque::new(),
         recent: 0,
         next_pane: 0,
         status_tick: Instant::now(),
@@ -2281,6 +2287,10 @@ impl Server {
                     continue;
                 }
                 Event::Cwd(_) => continue,
+                Event::Notify { title, body } => match self.notification(id, title.as_deref(), &body) {
+                    Some(bytes) => bytes,
+                    None => continue,
+                },
                 Event::Agent(report) => {
                     // a title printed before the report is looked at before it
                     if let Some(title) = title.take() {
@@ -2308,6 +2318,31 @@ impl Server {
         if let Some(title) = title {
             self.pane_title(id, &title);
         }
+    }
+
+    /// What the attached terminals are sent for a pane's notification, or `None` when it is not
+    /// passed on: `allow-notifications` is off, or there were `NOTICES` in the last `NOTICE_SPAN`
+    /// (a program must not be able to bury the desktop). Only the cleaned texts go out, in a
+    /// sequence imux writes itself: nothing else a pane printed reaches the terminal this way.
+    fn notification(&mut self, pane: PaneId, title: Option<&str>, body: &str) -> Option<Vec<u8>> {
+        if !self.options.flag("allow-notifications") {
+            return None;
+        }
+        let now = Instant::now();
+        while self.notified.front().is_some_and(|at| now.duration_since(*at) >= NOTICE_SPAN) {
+            self.notified.pop_front();
+        }
+        if self.notified.len() >= NOTICES {
+            log::debug(&format!("pane {pane}: notification dropped, too many in a short time"));
+            return None;
+        }
+        self.notified.push_back(now);
+        Some(match title {
+            // `;` ends the title in that sequence
+            Some(title) => format!("\x1b]777;notify;{};{body}\x07", title.replace(';', ",")),
+            None => format!("\x1b]9;{body}\x07"),
+        }
+        .into_bytes())
     }
 
     /// Remove a pane whose program exited (`reaped` is its exit code if already collected) or

@@ -179,6 +179,8 @@ const DEFS: &[Def] = &[
     Def { name: "word-separators", kind: Kind::Str, default: "" },
     Def { name: "base-index", kind: Kind::Num(0, 1000), default: "0" },
     Def { name: "pane-base-index", kind: Kind::Num(0, 1000), default: "0" },
+    // desktop notifications a program in a pane asks the terminal for (OSC 9, OSC 777)
+    Def { name: "allow-notifications", kind: Kind::Bool, default: "on" },
     Def { name: "set-clipboard",kind: Kind::Choice(&["on", "external", "off"]), default: "external" },
     Def { name: "copy-command", kind: Kind::Str, default: COPY_COMMAND },
     Def { name: "default-shell", kind: Kind::Str, default: "" },
