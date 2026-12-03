@@ -107,6 +107,9 @@ fn text_flag(id: &'static str, long: &'static str, value: &'static str, help: &'
 
 pub fn new_command() -> Command {
     Command::new("new")
+        // tmux's own spelling: `new-session -A -s name` attaches like `new -A -s name`; with `-d` or
+        // another flag this form does not take, the words go to the server (see `goes_to_server`)
+        .alias("new-session")
         .about("create a session and attach to it, starting the server if none runs")
         .arg(Arg::new("name").short('s').value_name("name").help("name of the new session"))
         .arg(Arg::new("attach_existing").short('A').action(ArgAction::SetTrue).help("attach to the session of that name when it exists"))
@@ -115,6 +118,8 @@ pub fn new_command() -> Command {
 
 pub fn attach_command() -> Command {
     Command::new("attach")
+        // tmux's spellings of the same command
+        .aliases(["attach-session", "a", "at"])
         .about("attach to a running server")
         .arg(Arg::new("name").short('t').value_name("name").help("session to attach to"))
         .arg(Arg::new("detach").short('d').action(ArgAction::SetTrue).help("detach the other clients of the session first"))
@@ -646,7 +651,7 @@ pub fn tree() -> Command {
                 .arg(Arg::new("claude-dir").long("claude-dir").value_name("dir").help("Claude Code's directory, where the plugin is registered (default: $CLAUDE_CONFIG_DIR, else ~/.claude)"))
                 .arg(Arg::new("no-claude-hooks").long("no-claude-hooks").action(ArgAction::SetTrue).help("leave Claude Code's hooks alone"))
                 .arg(Arg::new("shell").long("shell").value_name("name").help("the shell whose startup file gets the imux init line (default: $SHELL)"))
-                .arg(Arg::new("no-shell").long("no-shell").action(ArgAction::SetTrue).help("leave the shell startup file alone")),
+                .arg(Arg::new("no-shell").long("no-shell").action(ArgAction::SetTrue).help("leave the shell startup file alone"))
         )
         .subcommand(Command::new("doctor").about("report why pictures and the status line look the way they do"))
         .subcommand(shell("completions", "print a completion script for a shell"))
@@ -696,6 +701,9 @@ pub fn goes_to_server(words: &[String]) -> bool {
     match words.first().map(String::as_str) {
         Some("agent") => words.get(1).is_some_and(|w| !AGENT_WORDS.contains(&w.as_str()) && !matches!(w.as_str(), "-h" | "--help")),
         Some("new") => new_command().try_get_matches_from(words).is_err_and(|e| e.kind() != ErrorKind::DisplayHelp),
+        // tmux's spelling attaches like `new` only where there is a terminal to attach: a script
+        // that runs it without one gets the server's answer, which says to add -d
+        Some("new-session") => !std::io::IsTerminal::is_terminal(&std::io::stdout()) || new_command().try_get_matches_from(words).is_err_and(|e| e.kind() != ErrorKind::DisplayHelp),
         _ => false,
     }
 }

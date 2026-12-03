@@ -165,6 +165,7 @@ impl Server {
 
     /// The server is being stopped from outside (SIGTERM): keep what is running for the next start.
     pub(super) fn final_save(&mut self) {
+        self.save_gaps();
         if self.options.num("autosave-interval") == 0 {
             return;
         }
@@ -176,6 +177,7 @@ impl Server {
 
     /// The server ends on purpose (`kill-server`, last pane gone): nothing to come back to.
     pub(super) fn discard_autosave(&mut self) {
+        self.save_gaps();
         self.settle_saves(true);
         self.autosaved = None;
         if let Some(store) = &self.store

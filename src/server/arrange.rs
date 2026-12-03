@@ -73,6 +73,51 @@ impl Server {
         self.break_out(client, si, true);
     }
 
+    /// `break-pane [-d] [-P [-F format]] [-n name] [-s pane] [-t session[:number]]` from the socket: the
+    /// pane (the caller's, or `-s`) becomes a window of its own, in its session or in `-t`'s. Without
+    /// `-d` the new window is selected. The typed form (a key, the prompt) keeps to the active pane.
+    pub(super) fn cmd_break_pane(&mut self, args: &[String], caller: Option<PaneId>) -> Result<String, String> {
+        let f = flags("break-pane", args, "nstF", "dP")?;
+        if !f.words.is_empty() {
+            return Err("usage: break-pane [-dP] [-F format] [-n name] [-s pane] [-t window]".to_string());
+        }
+        let src = self.resolve(f.value('s').unwrap_or(""), Kind::Pane, caller)?;
+        let (target_session, want) = super::create::new_window_target(f.value('t').unwrap_or(""));
+        let want = match want {
+            Some(n) => Some(n.parse::<usize>().map_err(|_| format!("break-pane: bad window number {n}"))?),
+            None => None,
+        };
+        let name = f.value('n').map_or_else(|| default_window_name(&self.shell()), str::to_string);
+        let named = f.value('n').is_some();
+        if self.sessions[src.si].windows[src.wi].tiled() < 2 {
+            return Err("break-pane: can't break pane: only one pane in the window".to_string());
+        }
+        let dst = if f.value('t').is_some() { self.resolve(target_session, Kind::Session, caller)?.si } else { src.si };
+        let win = &mut self.sessions[src.si].windows[src.wi];
+        win.layout.unzoom();
+        let pane = win.remove(src.pane).ok_or_else(|| "break-pane: no such pane".to_string())?;
+        let mut window = Window::new(name, src.pane, pane);
+        window.auto_rename = !named;
+        let base = self.base_index();
+        let session = &mut self.sessions[dst];
+        let before = session.current;
+        session.add(window);
+        let mut wi = session.windows.len() - 1;
+        if let Some(n) = want {
+            let pos = n.saturating_sub(base).min(wi);
+            self.sessions[dst].move_to(wi, pos, false);
+            wi = pos;
+        }
+        if f.has('d') {
+            let last = self.sessions[dst].windows.len() - 1;
+            self.sessions[dst].select(before.min(last));
+        }
+        self.number_windows();
+        self.relayout();
+        self.dirty = true;
+        Ok(self.created(Place { si: dst, wi, pane: src.pane }, &f, "#{session_name}:#{window_index}.#{pane_index}"))
+    }
+
     fn break_out(&mut self, client: usize, si: usize, keep: bool) {
         let name = default_window_name(&self.shell());
         let session = &mut self.sessions[si];

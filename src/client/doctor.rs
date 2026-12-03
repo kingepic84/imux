@@ -491,6 +491,23 @@ fn first_tmux(path: &str) -> Option<String> {
 }
 
 /// `imux doctor`.
+/// What programs asked for that imux does not take, from the local tally (`compatlog`): the few
+/// that came most often, with how many times and which program was in front of the asking pane.
+/// Nothing when there is none.
+pub fn gaps_line(state: Option<&Path>) -> Option<(String, String)> {
+    let path = state?.join(crate::compatlog::FILE);
+    let tally = crate::compatlog::Tally::load(&path);
+    if tally.is_empty() {
+        return None;
+    }
+    let top: Vec<String> = tally
+        .top(5)
+        .into_iter()
+        .map(|(key, e)| if e.who.is_empty() { format!("{key} x{}", e.count) } else { format!("{key} x{} ({})", e.count, e.who) })
+        .collect();
+    Some(("tmux gaps".to_string(), format!("{} seen, most often: {}; the tally is {} (delete it to start over)", tally.len(), top.join(", "), path.display())))
+}
+
 pub fn run() -> io::Result<i32> {
     let config = match crate::config::default_path() {
         Some(path) => check_file(&path),
@@ -552,6 +569,7 @@ pub fn run() -> io::Result<i32> {
     lines.push(crate::skill::doctor());
     let state = crate::persist::state_dir(|k| std::env::var_os(k)).ok();
     lines.push(crate::setup::doctor_line(&|k| std::env::var(k).ok(), state.as_deref()));
+    lines.extend(gaps_line(state.as_deref()));
     let mut stdout = io::stdout().lock();
     for (key, value) in lines {
         writeln!(stdout, "{key}: {value}").map_err(|e| crate::tty::ctx(e, "write the report"))?;

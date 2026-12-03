@@ -138,6 +138,8 @@ const VARIABLES: &[&str] = &[
     "session_windows", "window_active", "window_activity_flag", "window_agent_glyph", "window_agent_state", "window_bell_flag",
     "window_flags", "window_height", "window_layout", "window_visible_layout", "window_id", "window_index", "window_marked_flag", "window_name", "window_panes",
     "loop_first_flag", "loop_last_flag", "window_silence_flag", "window_synchronized", "window_width", "window_zoomed_flag", "worktree_branch", "worktree_name", "worktree_path",
+    "history_size", "history_limit", "session_group", "session_group_list", "session_group_attached_list", "session_grouped", "session_group_size",
+    "session_group_attached", "session_group_many_attached",
     "worktree_repo", "S", "I", "W", "P", "D", "F", "H", "T", "h", "pane_tty", "pid", "start_time", "socket_path", "version", "window_last_flag",
     "session_many_attached", "pane_mode", "pane_at_left", "pane_at_right", "pane_at_top", "pane_at_bottom", "client_prefix", "pane_start_command",
 ];

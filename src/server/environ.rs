@@ -74,7 +74,9 @@ impl Server {
     /// what was set so the server's own value (if any) is inherited again. `-g` is accepted: there
     /// is one environment for the whole server.
     pub(super) fn cmd_set_environment(&mut self, args: &[String]) -> Result<String, String> {
-        let f = flags("set-environment", args, "", "gru")?;
+        // -t (a session's environment) is taken as -g, and -h (hidden) as plain: one environment
+        // for the whole server, nothing hidden from it.
+        let f = flags("set-environment", args, "t", "gruh")?;
         let (name, value) = match f.words.as_slice() {
             [name] if f.has('u') || f.has('r') => (name, None),
             [name, value] => (name, Some(value)),
@@ -98,7 +100,7 @@ impl Server {
 
     /// `show-environment [-g] [name]`: `NAME=value`, and `-NAME` for a variable new panes do not get.
     pub(super) fn cmd_show_environment(&self, args: &[String]) -> Result<String, String> {
-        let f = flags("show-environment", args, "", "gs")?;
+        let f = flags("show-environment", args, "t", "gsh")?;
         let line = |k: &str, v: &Option<String>| match v {
             Some(v) => format!("{k}={v}\n"),
             None => format!("-{k}\n"),

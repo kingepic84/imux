@@ -9,6 +9,7 @@
 pub mod buffers;
 pub mod cli;
 pub mod client;
+pub mod compatlog;
 pub mod completions;
 pub mod config;
 pub mod copymode;

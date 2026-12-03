@@ -275,17 +275,27 @@ impl Server {
         Ok(String::new())
     }
 
-    fn created(&self, p: Place, f: &super::remote::Flags, default: &str) -> String {
+    pub(super) fn created(&self, p: Place, f: &super::remote::Flags, default: &str) -> String {
         if f.has('P') { self.expand_at(p, f.value('F').unwrap_or(default)) + "\n" } else { String::new() }
     }
 
     /// `new-session -d [-s name] [-n window] [-c dir] [-P [-F format]] [command]`
     pub(super) fn cmd_new_session(&mut self, args: &[String], cwd: Option<&str>) -> Result<String, String> {
-        let f = flags("new-session", args, "snFcxy", "dP")?;
+        // -A: use the session of that name when there is one. -D -E -X: taken as tmux takes them
+        // for a session made without a client (nothing to detach, environment kept, no signal).
+        // -f: client flags, which this has no client for.
+        let f = flags("new-session", args, "snFcxyef", "dPADEX")?;
         if !f.has('d') {
             return Err("new-session: this only creates the session: add -d (to attach, run `imux new -s name`)".to_string());
         }
         let name = f.value('s').map(str::to_string);
+        if f.has('A')
+            && let Some(n) = &name
+            && let Some(si) = self.sessions.iter().position(|s| &s.name == n)
+        {
+            let place = self.current_place(si);
+            return Ok(self.created(place, &f, "#{session_name}:"));
+        }
         if let Some(n) = &name
             && (n.is_empty() || n.chars().any(char::is_control) || self.sessions.iter().any(|s| &s.name == n))
         {
@@ -297,7 +307,8 @@ impl Server {
         let size = size_from_flags(f.value('x'), f.value('y'), self.default_size()).map_err(|e| format!("new-session: {e}"))?;
         let id = self.alloc_pane_id();
         let area = self.pane_area(size, self.first_status_rows());
-        let pane = self.spawn_pane_with(id, area, cell_px(size), dir.as_deref(), command.as_deref()).map_err(|e| format!("new-session: {e}"))?;
+        let env = env_pairs("new-session", &f)?;
+        let pane = self.spawn_pane_env(id, area, cell_px(size), dir.as_deref(), command.as_deref(), &env).map_err(|e| format!("new-session: {e}"))?;
         let mut window = Window::new(f.value('n').map_or_else(|| default_window_name(&self.shell()), str::to_string), id, pane);
         window.auto_rename = f.value('n').is_none();
         let sid = self.next_session;
@@ -324,10 +335,37 @@ impl Server {
             None => None,
         };
         let si = self.resolve(session_part, Kind::Session, caller)?.si;
+        // -S: with a name, a window of that name is selected instead of a new one made
+        if f.has('S')
+            && let Some(name) = f.value('n')
+            && let Some(wi) = self.sessions[si].windows.iter().position(|w| w.name == name)
+        {
+            let before = self.sessions[si].current;
+            self.sessions[si].select(wi);
+            let place = self.current_place(si);
+            if f.has('d') {
+                self.sessions[si].select(before);
+            }
+            self.dirty = true;
+            return Ok(self.created(place, &f, "#{session_name}:#{window_index}"));
+        }
+        // -k: the window that has the number asked for is closed to make room (the only window of a
+        // session is not: the session would go with it)
+        let mut replace_at = None;
         if let Some(n) = want_index {
             let pos = n.checked_sub(self.base_index()).ok_or_else(|| format!("new-window: window number {n} is below base-index"))?;
             if pos < self.sessions[si].windows.len() && !f.has('a') {
-                return Err(format!("new-window: index {n} in use"));
+                if !f.has('k') {
+                    return Err(format!("new-window: index {n} in use"));
+                }
+                if self.sessions[si].windows.len() == 1 {
+                    return Err("new-window: -k: it is the only window of the session".to_string());
+                }
+                let ids: Vec<PaneId> = self.sessions[si].windows[pos].panes.keys().copied().collect();
+                for id in ids {
+                    self.close_pane(id, None);
+                }
+                replace_at = Some(pos);
             }
         }
         let env = env_pairs("new-window", &f)?;
@@ -347,9 +385,14 @@ impl Server {
         } else {
             self.sessions[si].add(window);
         }
-        let wi = if f.has('a') { before + 1 } else { self.sessions[si].windows.len() - 1 };
+        let mut wi = if f.has('a') { before + 1 } else { self.sessions[si].windows.len() - 1 };
+        if let Some(pos) = replace_at.filter(|p| *p < wi) {
+            self.sessions[si].move_to(wi, pos, false);
+            wi = pos;
+        }
         if f.has('d') {
-            self.sessions[si].select(before);
+            let last = self.sessions[si].windows.len() - 1;
+            self.sessions[si].select(before.min(last));
         }
         self.number_windows();
         self.relayout();

@@ -252,6 +252,7 @@ const REMOTE: &[&str] = &[
     "source", "respawn-pane", "respawnp", "respawn-window", "respawnw", "join-pane", "joinp", "move-pane", "movep", "wait-for", "wait", "pipe-pane", "pipep", "list-keys", "lsk", "show-options", "show", "show-window-options", "showw",
     "set-hook", "show-hooks", "plugin-reload", "select-layout", "selectl", "resize-pane", "resizep", "move-window", "movew", "swap-window", "swapw",
     "detach-client", "detach", "swap-pane", "swapp", "unlink-window", "unlinkw", "copy-mode",
+    "break-pane", "breakp",
     "api-agent-list", "api-agent-get", "api-pane-run", "api-pane-wait",
     "api-agent-name", "api-agent-session", "api-agent-resolve", "api-agent-start", "api-agent-trust", "api-seq",
 ];
@@ -259,7 +260,7 @@ const REMOTE: &[&str] = &[
 /// The flags of `new-window`, `split-window` and `select-window` (those that take a value, then
 /// those that stand alone): the one table the handlers and the key parser read, so a key can be
 /// bound to exactly the forms the socket takes.
-pub(super) const NEW_WINDOW_FLAGS: (&str, &str) = ("tnFce", "dPa");
+pub(super) const NEW_WINDOW_FLAGS: (&str, &str) = ("tnFce", "dPaSk");
 pub(super) const SPLIT_WINDOW_FLAGS: (&str, &str) = ("tFclpe", "hvdPbf");
 pub(super) const SELECT_WINDOW_FLAGS: (&str, &str) = ("t", "lnpT");
 pub(super) const SELECT_PANE_FLAGS: (&str, &str) = ("tT", "LRUDlmMZde");
@@ -568,6 +569,16 @@ impl Server {
             v.insert("cursor_x", pane.term.grid.cx.to_string());
             v.insert("cursor_y", pane.term.grid.cy.to_string());
         }
+        v.insert("history_size", pane.map_or(0, |pane| pane.term.grid.scrollback.len()).to_string());
+        v.insert("history_limit", pane.map_or(0, |pane| pane.term.grid.history_limit).to_string());
+        // Session groups are not built (a window is in one session): every session is in a group
+        // of none, as tmux says of one that was never grouped.
+        for name in ["session_group", "session_group_list", "session_group_attached_list"] {
+            v.insert(name, String::new());
+        }
+        for name in ["session_grouped", "session_group_size", "session_group_attached", "session_group_many_attached"] {
+            v.insert(name, "0".to_string());
+        }
         v.insert("pane_in_mode", flag(pane.is_some_and(|pane| pane.copy.is_some())));
         v.insert("pane_input_off", flag(pane.is_some_and(|pane| pane.input_off)));
         v.insert("pane_restore_missing", flag(self.kept_dirs.contains_key(&p.pane)));
@@ -728,6 +739,7 @@ impl Server {
         }
         if let Err(e) = &result {
             self.emit_command_error(None, args.words.first().map_or("", String::as_str), e);
+            self.note_gap(client, e);
         }
         if !std::mem::take(&mut self.deferred) {
             self.finish_request(client, result);
@@ -798,6 +810,7 @@ impl Server {
             "capture-pane" | "capturep" => self.capture_pane(rest, caller, own_pane_only),
             "send-keys" | "send" => self.send_keys(rest, caller),
             "plugin-reload" => self.plugin_reload(),
+            "break-pane" | "breakp" => self.cmd_break_pane(rest, caller),
             "api-pane-run" => self.pane_run(rest),
             "api-agent-trust" => self.agent_trust(rest),
             "api-agent-name" => self.cmd_agent_name(rest),
@@ -863,7 +876,9 @@ impl Server {
                 Ok(String::new())
             }
             "show-options" | "show" | "show-window-options" | "showw" => {
-                let f = flags(name, rest, "t", "gqvAws")?;
+                // -p (the options of a pane) is taken as -w: imux keeps no option per pane, so a
+                // pane's value is the window's, and that is the global one.
+                let f = flags(name, rest, "t", "gqvAwsp")?;
                 let window = f.value('t').map(|t| self.resolve(t, Kind::Window, caller)).transpose()?;
                 match f.words.as_slice() {
                     [] => Ok(self.options.listing().into_iter().chain(self.options.user_listing()).map(|(n, v)| format!("{n} {}\n", option_text(v))).collect()),
@@ -972,16 +987,61 @@ impl Server {
         }
     }
 
+    /// Keep a gap the caller ran into: a command, flag or option imux does not take (`compatlog`).
+    /// The program that was in front of the caller's pane is kept with it, so that the list says
+    /// which tool asked. Nothing but those names is kept, and nothing is sent anywhere.
+    pub(super) fn note_gap(&mut self, client: usize, message: &str) {
+        let Some(key) = crate::compatlog::classify(message) else { return };
+        let who = self
+            .pane_of_peer(client)
+            .and_then(|id| self.pane_by_id(id))
+            .and_then(|pane| proc::foreground_pid(pane.pty.master.as_fd()))
+            .and_then(proc::command_name)
+            .unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let fresh = self.gaps.record(&key, &who, now);
+        self.gaps_unsaved += 1;
+        if fresh || self.gaps_unsaved >= 20 {
+            self.save_gaps();
+        }
+    }
+
+    pub(super) fn save_gaps(&mut self) {
+        if self.gaps_unsaved == 0 {
+            return;
+        }
+        self.gaps_unsaved = 0;
+        if let Ok(dir) = crate::persist::state_dir(|k| std::env::var_os(k))
+            && let Err(e) = self.gaps.save(&dir.join(crate::compatlog::FILE))
+        {
+            log::warn(&format!("compat tally: {e}"));
+        }
+    }
+
     /// Any other command of the command prompt, run for a client that looks at the session.
     fn run_for_client(&mut self, requester: usize, name: &str, args: &RunArgs, caller: Option<PaneId>) -> Result<String, String> {
-        let command: Command = commands::parse_words(&args.words).map_err(|e| {
+        // `next-window -t session` and its kin: the typed form takes no target, so it is read here and
+        // the command runs for a client of that session.
+        let mut words = args.words.clone();
+        let mut session_target = None;
+        if matches!(name, "next-window" | "next" | "previous-window" | "prev" | "last-window" | "last")
+            && let Some(at) = words.iter().skip(1).position(|w| w == "-t").map(|p| p + 1)
+            && at + 1 < words.len()
+        {
+            session_target = Some(words[at + 1].clone());
+            words.drain(at..at + 2);
+        }
+        let command: Command = commands::parse_words(&words).map_err(|e| {
             if e.starts_with("unknown command") { format!("unknown command: {name}") } else { e }
         })?;
         if matches!(command, Command::RunShell(_) | Command::IfShell(_)) {
             log::warn(&format!("refused {name} from the socket"));
             return Err(format!("{name}: only a configuration file, a key binding or the command prompt can run shell commands"));
         }
-        let place = self.default_place(caller)?;
+        let place = match &session_target {
+            Some(spec) => self.resolve(spec, Kind::Session, caller)?,
+            None => self.default_place(caller)?,
+        };
         let sid = self.sessions[place.si].id;
         let target = self
             .clients
@@ -1138,7 +1198,10 @@ impl Server {
     }
 
     fn display_message(&mut self, client: usize, args: &[String], caller: Option<PaneId>) -> Result<String, String> {
-        let f = flags("display-message", args, "tcF", "pa")?;
+        // -d (how long a message shows) and -v (print what the format does) are taken and not
+        // used: the message stays for `display-time` and the text is the answer. -N is "do not
+        // overwrite a message that is up", which a client's one status line cannot hold two of.
+        let f = flags("display-message", args, "tcFd", "paNv")?;
         let place = self.resolve(f.value('t').unwrap_or(""), Kind::Pane, caller)?;
         let text = f.words.first().map(String::as_str).or(f.value('F')).unwrap_or("#{session_name}:#{window_index}.#{pane_index}");
         let shown = self.expand_at(place, text);

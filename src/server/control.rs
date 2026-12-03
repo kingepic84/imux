@@ -130,7 +130,7 @@ fn name_ok(text: &str, max: usize, extra: &[u8]) -> bool {
 }
 
 impl Server {
-    fn pane_by_id(&self, id: PaneId) -> Option<&Pane> {
+    pub(super) fn pane_by_id(&self, id: PaneId) -> Option<&Pane> {
         self.sessions.iter().flat_map(|s| s.windows.iter()).find_map(|w| w.panes.get(&id))
     }
 

@@ -781,6 +781,8 @@ pane
 .BR #{pane_pid} ,
 .BR #{pane_dead} " (1 for a pane " remain\-on\-exit " kept after its program ended),"
 .BR #{pane_dead_status} " (its exit status),"
+.BR #{history_size} " (lines in its scrollback), " #{history_limit} ,
+.BR #{session_group} ", " #{session_grouped} ", " #{session_group_size} " and the rest of the " session_group_* " ones (empty or 0: sessions are never grouped),"
 .BR #{pane_title} ,
 .BR #{pane_current_path} ,
 .B #{pane_current_command}
@@ -1002,6 +1004,20 @@ detaches the other clients of an existing session first.
 Any other flag (\fBnew \-d\fR) is the
 .B new\-session
 command below.
+.B new\-session
+is another name for
+.BR new ,
+so tmux's
+.B "new\-session \-A \-s name"
+and
+.B "new\-session \-As name"
+attach (create) as they do in tmux, and
+.BR attach\-session ,
+.B a
+and
+.B at
+are other names for
+.BR attach .
 .TP
 .B new\-session
 .TQ
@@ -1010,6 +1026,19 @@ At the prompt, create a session and switch to it.
 From a shell, create one without attaching, starting the server if none runs; without
 .B \-d
 it refuses and says how to attach (\fBimux new \-s \fIname\fR).
+.B \-A
+with
+.B \-d
+uses a session of that name when there is one (printing it with
+.BR \-P ),
+.B \-e
+sets variables for its first pane, and
+.BR \-D ,
+.BR \-E ,
+.B \-X
+and
+.B \-f
+are taken and do nothing: there is no client to detach or give flags to.
 .B \-n
 names its window,
 .B \-c
@@ -1528,7 +1557,7 @@ and
 .SS Windows and panes
 .PD 0
 .TP 28
-.BR new\-window " [" \-ad "] [" \-t " \fIsession\fP] [" \-n " \fIname\fP] [" \-c " \fIdir\fP] [" \-e " \fINAME=VALUE\fP] [" \-P " [" \-F " \fIformat\fP]] [\fIcommand\fP ...]"
+.BR new\-window " [" \-adSk "] [" \-t " \fIsession\fP] [" \-n " \fIname\fP] [" \-c " \fIdir\fP] [" \-e " \fINAME=VALUE\fP] [" \-P " [" \-F " \fIformat\fP]] [\fIcommand\fP ...]"
 .TQ
 .BR split\-window " [" \-hvdbf "] [" \-t " \fIpane\fP] [" \-c " \fIdir\fP] [" \-e " \fINAME=VALUE\fP] [" \-l " \fIsize\fP] [" \-P " [" \-F " \fIformat\fP]] [\fIcommand\fP ...]"
 Create a window or split a pane.
@@ -1536,7 +1565,14 @@ Create a window or split a pane.
 puts the window right after the current one.
 .B new\-window \-t
 .I session:N
-makes the window only when N is the next number (numbers have no gaps) and refuses one in use.
+makes the window only when N is the next number (numbers have no gaps) and refuses one in use,
+unless
+.B \-k
+is given: the window that has the number is closed and the new one takes its place (the only
+window of a session is never closed that way).
+.B new\-window \-S \-n
+.I name
+selects the window of that name when there is one, instead of making another.
 A command name may be given by its start when exactly one imux command begins with it
 .RB ( show\-option
 for
@@ -1606,7 +1642,10 @@ is the same as
 .BR select\-window " [" \-lnp "] [" \-t " \fIwindow\fP]"
 .TQ
 .BR next\-window ", " previous\-window ", " last\-window
-Select a window by number or name, or change window.
+Select a window by number or name, or change window. From the socket the three take
+.B \-t
+.I session
+(a client of that session must be attached).
 .B "next\-window \-a"
 and
 .B "previous\-window \-a"
@@ -1746,10 +1785,21 @@ prints it (for example
 The panes of the window, in order, take the places the string describes, scaled to the window; a
 string with a bad checksum or another number of panes is refused and the layout stays.
 .TP
-.BR break\-pane " [" \-d "]"
+.BR break\-pane " [" \-dP "] [" \-F " \fIformat\fP] [" \-n " \fIname\fP] [" \-s " \fIpane\fP] [" \-t " \fIsession[:N]\fP]"
 Move the pane to a window of its own and select it; with
 .B \-d
 the current window stays selected.
+From a key or the prompt it moves the active pane. From the socket (the
+.B tmux
+link, a script)
+.B \-s
+names the pane,
+.B \-t
+the session (and number) of the new window,
+.B \-n
+its name, and
+.B \-P
+prints its place.
 .TP
 .BR join\-pane ", " move\-pane " [" \-hvdbf "] [" \-l " \fIsize\fP] [" \-s " \fIpane\fP] [" \-t " \fIpane\fP]"
 Take a pane out of its window (one left without panes goes) and split it into the window of the
@@ -2183,8 +2233,12 @@ writes colors and attributes as escape sequences.
 .SS Information and options
 .PD 0
 .TP 28
-.BR show\-options " [" \-qv "] [" \-t " \fIwindow\fP] [\fIoption\fP]"
+.BR show\-options " [" \-qvp "] [" \-t " \fIwindow\fP] [\fIoption\fP]"
 Print every option with its value (quoted where it needs it), or one option.
+.B \-p
+(a pane's options) is taken as
+.BR \-w :
+imux keeps no option per pane.
 .B \-v
 prints only the value, and
 .B \-q
@@ -2235,11 +2289,17 @@ A window option typed without
 in a configuration, where there is no window yet, sets the global option.
 Window values are not saved with a session; a restored window starts without any.
 .TP
-.BR display\-message " [" \-p "] [" \-t " \fIpane\fP] [\fItext\fP]"
+.BR display\-message " [" \-pNv "] [" \-d " \fIms\fP] [" \-t " \fIpane\fP] [\fItext\fP]"
 Fill in the variables of a pane and show the text on the bottom row of a client looking at the
 session (when no client looks at it, nothing is shown, and that is not an error); with
 .B \-p
 print it instead.
+.BR \-d ,
+.B \-v
+and
+.B \-N
+are taken and do nothing (the message stays for
+.BR display\-time ).
 Among the variables are
 .BR #S ,
 .BR #I ,
@@ -2294,13 +2354,16 @@ or
 .BR Y ,
 and any other key cancels.
 .TP
-.BR set\-environment " [" \-gru "] \fIname\fP [\fIvalue\fP]"
+.BR set\-environment " [" \-gruh "] [" \-t " \fIsession\fP] \fIname\fP [\fIvalue\fP]"
 .TQ
-.BR show\-environment " [" \-g "] [\fIname\fP]"
+.BR show\-environment " [" \-gh "] [" \-t " \fIsession\fP] [\fIname\fP]"
 Change or list the variables new panes get besides the server's own environment (one set for the
 whole server;
-.B \-g
-is accepted).
+.BR \-g ,
+.B \-h
+and
+.B \-t
+are accepted and change nothing).
 .B \-u
 keeps a variable out of new panes, and
 .B \-r
@@ -2548,6 +2611,15 @@ of the shell's startup file:
 run in a pane says whether a plain
 .B tmux
 is the link and prints that line when it is not.
+.B imux doctor
+also prints
+.B tmux gaps
+when a program asked the server for a command, flag or option it does not take: the few that came
+most often, how many times, and the program that was in front of the pane that asked.
+The tally is the file
+.B compat\-gaps.tsv
+in the state directory (at most 200 lines, only those names, a count and a time, nothing sent
+anywhere); deleting it starts over.
 Programs that do not need a plain name should call
 .B imux
 itself, which works with or without any of this.

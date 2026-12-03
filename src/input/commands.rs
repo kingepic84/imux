@@ -803,7 +803,21 @@ fn typed_words(words: &[String]) -> Result<Command, String> {
         },
         "list-keys" | "lsk" => no_args(name, args, Command::ListKeys)?,
         "show-messages" | "showmsgs" => no_args(name, args, Command::ShowMessages)?,
-        "refresh-client" | "refresh" => no_args(name, args, Command::RefreshClient)?,
+        // -S (refresh the status line), -l (clipboard), -c and -t (which client) and -f (client flags)
+        // are what scripts add to it; a redraw does for all of them
+        "refresh-client" | "refresh" => {
+            let mut rest = args.iter();
+            while let Some(a) = rest.next() {
+                match a.as_str() {
+                    "-S" | "-l" => {}
+                    "-t" | "-c" | "-f" => {
+                        rest.next().ok_or_else(|| format!("{name}: {a} needs a value"))?;
+                    }
+                    other => return Err(format!("{name}: unexpected argument {other}")),
+                }
+            }
+            Command::RefreshClient
+        }
         "command-prompt" if args.is_empty() => Command::OpenPrompt,
         "command-prompt" => Command::Ask(ask_args(name, args, false)?),
         "confirm-before" | "confirm" => Command::Ask(ask_args(name, args, true)?),

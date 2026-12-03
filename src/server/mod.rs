@@ -270,6 +270,10 @@ struct Server {
     next_session: usize,
     /// When the server started, in seconds since the epoch (`#{start_time}`).
     started: u64,
+    /// What callers asked for that imux does not take (`compatlog`), and how many changes the file
+    /// does not have yet.
+    gaps: crate::compatlog::Tally,
+    gaps_unsaved: u32,
     /// Session a new client attaches to: the one most recently switched to.
     recent: usize,
     next_pane: PaneId,
@@ -463,6 +467,8 @@ pub fn run() -> io::Result<()> {
         sessions: Vec::new(),
         next_session: 0,
         started: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        gaps: crate::persist::state_dir(|k| std::env::var_os(k)).map_or_else(|_| crate::compatlog::Tally::default(), |dir| crate::compatlog::Tally::load(&dir.join(crate::compatlog::FILE))),
+        gaps_unsaved: 0,
         recent: 0,
         next_pane: 0,
         status_tick: Instant::now(),
@@ -1919,8 +1925,7 @@ impl Server {
             .map_err(|e| ctx(e, "register pty"))?;
         log::info(&format!("pane {id}: spawned {shell} pid={} size={}x{}", pty.child, rect.w, rect.h));
         let mut term = Terminal::new(rect.w as usize, rect.h as usize, self.options.num("history-limit") as usize);
-        term.grid.cell_px = cell;
-        term.set_decoder(self.decoder.handle.with_tag(u64::from(id)));
+        term.grid.cell_px = cell;        term.set_decoder(self.decoder.handle.with_tag(u64::from(id)));
         Ok(Pane { pty, term, copy: None, agent: None, typeahead: None, dead: None, start: command.map(str::to_string), input_off: false })
     }
 
